@@ -283,13 +283,15 @@ export type Scope =
   | "charges:write"
   | "payouts:read"
   | "payouts:write"
-  | "balance:read";
+  | "balance:read"
+  | "events:read"
+  | "events:write";
 
 /**
  * A named bundle of scopes an API key was issued with. `"read_only"` is
  * `charges:read` + `payouts:read` + `balance:read`; `"accept_payments"` is
- * `charges:read` + `charges:write` + `balance:read`; `"full"` is all five
- * scopes; `"custom"` is any other combination.
+ * `charges:read` + `charges:write` + `balance:read`; `"full"` is every
+ * scope a key can hold; `"custom"` is any other combination.
  */
 export type Preset = "read_only" | "accept_payments" | "full" | "custom";
 
@@ -306,4 +308,302 @@ export interface WhoAmI {
   mode: Mode;
   preset: Preset;
   scopes: Scope[];
+}
+
+// --- invoices ---------------------------------------------------------------
+
+export type InvoiceStatus = "open" | "paid" | "expired" | "cancelled";
+
+/** The look of an invoice. `"klasik"` is the server default. */
+export type InvoiceTemplate = "klasik" | "modern" | "minimal" | "struk" | "elegan";
+
+export interface InvoiceLineItem {
+  name: string;
+  quantity: number;
+  /** Integer in the currency's minor unit (IDR: rupiah). */
+  unitAmount: number;
+}
+
+/**
+ * Request body for `POST /v1/invoices` (scope `charges:write`). An invoice is
+ * a deferred charge emailed to the customer. Amounts are integers in the
+ * currency's minor unit. `dueAt` is an RFC 3339 timestamp.
+ */
+export interface CreateInvoiceParams {
+  customerName: string;
+  customerEmail: string;
+  description?: string;
+  /** Line items may replace `amount` (their total). */
+  lineItems?: InvoiceLineItem[];
+  template?: InvoiceTemplate;
+  amount?: number;
+  currency: Currency;
+  /** RFC 3339 timestamp. */
+  dueAt: string;
+  /** Omitted: one reminder a day before the due date. `[]`: none. */
+  reminderOffsetsMinutes?: number[];
+  remindOnDueDate?: boolean;
+}
+
+export interface Invoice {
+  id: string;
+  number: string;
+  template: string;
+  mode: Mode;
+  livemode: boolean;
+  status: InvoiceStatus;
+  amount: number;
+  currency: Currency;
+  customerName: string;
+  customerEmail: string;
+  description?: string;
+  lineItems: InvoiceLineItem[];
+  dueAt: string;
+  reminderOffsetsMinutes: number[];
+  remindOnDueDate: boolean;
+  createdBy: string;
+  createdVia: string;
+  subscriptionId?: string;
+  /** Hosted payment page the customer opens. */
+  paymentUrl: string;
+  paidChargeId?: string;
+  paidAt?: string;
+  cancelledAt?: string;
+  expiredAt?: string;
+  createdAt: string;
+}
+
+/** A charge attempt made against an invoice (in `InvoiceDetail.charges`). */
+export interface InvoiceAttempt {
+  chargeId: string;
+  status: string;
+  channel?: string;
+  amount: number;
+  createdAt: string;
+  paidAt?: string;
+}
+
+/** A reminder/notification email scheduled or sent for an invoice. */
+export interface InvoiceEmail {
+  kind: string;
+  slot: string;
+  sendAt: string;
+  status: string;
+  sentAt?: string;
+}
+
+/** Response body for `GET /v1/invoices/{id}`: the invoice plus its attempts and emails. */
+export interface InvoiceDetail extends Invoice {
+  charges: InvoiceAttempt[];
+  emails: InvoiceEmail[];
+}
+
+export interface ListInvoicesParams {
+  /** Default 20, max 100. */
+  limit?: number;
+  /** Cursor: the `id` of the last invoice from a previous page. */
+  startingAfter?: string;
+  status?: InvoiceStatus;
+}
+
+export interface ListInvoicesResponse {
+  data: Invoice[];
+  hasMore: boolean;
+}
+
+// --- plans and subscriptions -----------------------------------------------
+
+export type SubscriptionStatus = "active" | "paused" | "cancelled" | "completed";
+
+export type IntervalUnit = "day" | "week" | "month";
+
+/** Request body for `POST /v1/plans` (scope `charges:write`). */
+export interface CreatePlanParams {
+  name: string;
+  description?: string;
+  /** Integer in the currency's minor unit. */
+  amount: number;
+  currency: Currency;
+  intervalUnit: IntervalUnit;
+  /** Defaults server-side to 1. */
+  intervalCount?: number;
+}
+
+export interface Plan {
+  id: string;
+  mode: Mode;
+  livemode: boolean;
+  name: string;
+  description?: string;
+  amount: number;
+  currency: Currency;
+  intervalUnit: IntervalUnit;
+  intervalCount: number;
+  archivedAt?: string;
+  createdAt: string;
+}
+
+export interface ListPlansParams {
+  /** Max 100. */
+  limit?: number;
+  includeArchived?: boolean;
+}
+
+/** `GET /v1/plans` is not cursor-paginated: it returns `data` only. */
+export interface ListPlansResponse {
+  data: Plan[];
+}
+
+/**
+ * Request body for `POST /v1/subscriptions` (scope `charges:write`). Either
+ * give `planId` (amount, currency and interval then come from the plan and
+ * must not be sent) or give `amount`/`lineItems` + `currency` + `intervalUnit`.
+ */
+export interface CreateSubscriptionParams {
+  planId?: string;
+  customerName: string;
+  customerEmail: string;
+  description?: string;
+  lineItems?: InvoiceLineItem[];
+  template?: InvoiceTemplate;
+  amount?: number;
+  currency?: Currency;
+  intervalUnit?: IntervalUnit;
+  /** Defaults server-side to 1 when `intervalUnit` is given. */
+  intervalCount?: number;
+  /** `YYYY-MM-DD` in WIB; omitted means today. */
+  startDate?: string;
+  endAfterCount?: number;
+  /** `YYYY-MM-DD`. */
+  endDate?: string;
+  /** Days each issued invoice stays payable (1-30, default 7). */
+  invoiceDueDays?: number;
+  reminderOffsetsMinutes?: number[];
+  remindOnDueDate?: boolean;
+}
+
+export interface Subscription {
+  id: string;
+  mode: Mode;
+  livemode: boolean;
+  status: SubscriptionStatus;
+  planId?: string;
+  customerName: string;
+  customerEmail: string;
+  description?: string;
+  lineItems: InvoiceLineItem[];
+  template: string;
+  amount: number;
+  currency: Currency;
+  intervalUnit: IntervalUnit;
+  intervalCount: number;
+  startDate: string;
+  endAfterCount?: number;
+  endDate?: string;
+  invoiceDueDays: number;
+  reminderOffsetsMinutes: number[];
+  remindOnDueDate: boolean;
+  issuedCount: number;
+  nextInvoiceDate?: string;
+  nextInvoiceAt?: string;
+  issueError?: string;
+  createdBy: string;
+  createdVia: string;
+  pausedAt?: string;
+  cancelledAt?: string;
+  completedAt?: string;
+  createdAt: string;
+}
+
+/** Response body for `GET /v1/subscriptions/{id}`: the subscription plus the invoices it issued. */
+export interface SubscriptionDetail extends Subscription {
+  invoices: Invoice[];
+}
+
+export interface ListSubscriptionsParams {
+  /** Default 20, max 100. */
+  limit?: number;
+  startingAfter?: string;
+  status?: SubscriptionStatus;
+}
+
+export interface ListSubscriptionsResponse {
+  data: Subscription[];
+  hasMore: boolean;
+}
+
+export interface CancelSubscriptionOptions {
+  /** Also cancel invoices the subscription already issued that are still open. */
+  cancelOpenInvoices?: boolean;
+}
+
+// --- events -----------------------------------------------------------------
+
+/** Delivery state of a webhook event. */
+export type EventDeliveryStatus = "pending" | "delivered" | "dead";
+
+export interface EventDelivery {
+  status: string;
+  attempts: number;
+  lastError: string;
+  deliveredAt: string | null;
+  nextAttemptAt: string | null;
+}
+
+/**
+ * A webhook event Waffle queued for the merchant (scope `events:read`). Its
+ * `id` is the `X-Waffle-Delivery` id receivers see. Sandbox keys only see
+ * sandbox events and live keys only live ones.
+ */
+export interface MerchantEvent {
+  id: string;
+  type: string;
+  livemode: boolean;
+  createdAt: string;
+  chargeId: string | null;
+  payoutId: string | null;
+  delivery: EventDelivery;
+}
+
+export interface EventDeliveryAttempt {
+  attemptNo: number;
+  targetUrl: string;
+  httpStatus: number | null;
+  error?: string;
+  durationMs: number;
+  attemptedAt: string;
+  /** First bytes of the endpoint's response body. */
+  responseSnippet: string;
+}
+
+/** `GET /v1/events/{id}`: the event, its exact payload and every delivery attempt. */
+export interface MerchantEventDetail extends MerchantEvent {
+  endpointUrl: string;
+  /** The exact webhook payload, as JSON. */
+  data: unknown;
+  attempts: EventDeliveryAttempt[];
+}
+
+/** `POST /v1/events/{id}/redeliver` (scope `events:write`). */
+export interface RedeliverEventResult extends MerchantEventDetail {
+  /** `false` when the event was already waiting for delivery (nothing was reset). */
+  queued: boolean;
+}
+
+export interface ListEventsParams {
+  /** Default 20, max 100. */
+  limit?: number;
+  startingAfter?: string;
+  /** Event type, e.g. `charge.paid`. */
+  type?: string;
+  status?: EventDeliveryStatus;
+  /** RFC3339 or `YYYY-MM-DD`. */
+  createdGte?: string;
+  /** RFC3339 or `YYYY-MM-DD`. */
+  createdLte?: string;
+}
+
+export interface ListEventsResponse {
+  data: MerchantEvent[];
+  hasMore: boolean;
 }
