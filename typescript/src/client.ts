@@ -5,6 +5,23 @@ import {
   WaffleTimeoutError,
   WaffleValidationError,
 } from "./errors.js";
+import {
+  lineItemsToWire,
+  mapEvent,
+  mapEventDetail,
+  mapInvoice,
+  mapInvoiceDetail,
+  mapPlan,
+  mapSubscription,
+  mapSubscriptionDetail,
+  type RawEvent,
+  type RawEventDetail,
+  type RawInvoice,
+  type RawInvoiceDetail,
+  type RawPlan,
+  type RawSubscription,
+  type RawSubscriptionDetail,
+} from "./billing.js";
 import { generateIdempotencyKey, validateIdempotencyKey } from "./idempotency.js";
 import type {
   Balance,
@@ -13,14 +30,33 @@ import type {
   CalculateFeeParams,
   Charge,
   ChargeBreakdown,
+  CancelSubscriptionOptions,
   CreateChargeParams,
+  CreateInvoiceParams,
   CreatePayoutParams,
+  CreatePlanParams,
+  CreateSubscriptionParams,
   FeeQuote,
+  Invoice,
+  InvoiceDetail,
   ListChargesParams,
   ListChargesResponse,
+  ListEventsParams,
+  ListEventsResponse,
+  ListInvoicesParams,
+  ListInvoicesResponse,
   ListPayoutsParams,
   ListPayoutsResponse,
+  ListPlansParams,
+  ListPlansResponse,
+  ListSubscriptionsParams,
+  ListSubscriptionsResponse,
+  MerchantEventDetail,
   Payout,
+  Plan,
+  RedeliverEventResult,
+  Subscription,
+  SubscriptionDetail,
   WhoAmI,
 } from "./types.js";
 
@@ -594,6 +630,268 @@ export class WaffleClient {
       : "/v1/balance";
     const raw = await this.#requestJson<RawBalanceResponse>("GET", path, {});
     return { currency: raw.currency, amount: raw.amount };
+  }
+
+  // --- invoices (scopes charges:read / charges:write) ---------------------
+
+  /**
+   * `POST /v1/invoices` (requires scope `charges:write`). An invoice is a
+   * deferred charge emailed to the customer. `idempotencyKey` is optional;
+   * if omitted, one is generated. Retrying the same key returns the
+   * original invoice instead of emailing the customer twice.
+   */
+  async createInvoice(params: CreateInvoiceParams, idempotencyKey?: string): Promise<Invoice> {
+    if (params.amount !== undefined) requireAmount(params.amount);
+    if (idempotencyKey !== undefined) validateIdempotencyKey(idempotencyKey);
+    const body: Record<string, unknown> = {
+      customer_name: params.customerName,
+      customer_email: params.customerEmail,
+      currency: params.currency,
+      due_at: params.dueAt,
+    };
+    if (params.description !== undefined) body["description"] = params.description;
+    if (params.lineItems !== undefined) body["line_items"] = lineItemsToWire(params.lineItems);
+    if (params.template !== undefined) body["template"] = params.template;
+    if (params.amount !== undefined) body["amount"] = params.amount;
+    if (params.reminderOffsetsMinutes !== undefined) {
+      body["reminder_offsets_minutes"] = params.reminderOffsetsMinutes;
+    }
+    if (params.remindOnDueDate !== undefined) body["remind_on_due_date"] = params.remindOnDueDate;
+    const raw = await this.#requestJson<RawInvoice>("POST", "/v1/invoices", {
+      body,
+      idempotencyKey: idempotencyKey ?? generateIdempotencyKey(),
+    });
+    return mapInvoice(raw);
+  }
+
+  /** `GET /v1/invoices/{id}` (requires scope `charges:read`): the invoice with its charge attempts and emails. */
+  async getInvoice(id: string): Promise<InvoiceDetail> {
+    const raw = await this.#requestJson<RawInvoiceDetail>(
+      "GET",
+      `/v1/invoices/${encodeURIComponent(id)}`,
+      {},
+    );
+    return mapInvoiceDetail(raw);
+  }
+
+  /** `GET /v1/invoices` (requires scope `charges:read`). A single cursor-paginated page. */
+  async listInvoices(params: ListInvoicesParams = {}): Promise<ListInvoicesResponse> {
+    const qs = buildQuery({
+      limit: params.limit,
+      starting_after: params.startingAfter,
+      status: params.status,
+    });
+    const raw = await this.#requestJson<{ data: RawInvoice[]; has_more: boolean }>(
+      "GET",
+      `/v1/invoices${qs}`,
+      {},
+    );
+    return { data: raw.data.map(mapInvoice), hasMore: raw.has_more };
+  }
+
+  /**
+   * `POST /v1/invoices/{id}/cancel` (requires scope `charges:write`).
+   * Throws a {@link WaffleError} with status 409 if the invoice is not open.
+   */
+  async cancelInvoice(id: string): Promise<Invoice> {
+    const raw = await this.#requestJson<RawInvoice>(
+      "POST",
+      `/v1/invoices/${encodeURIComponent(id)}/cancel`,
+      {},
+    );
+    return mapInvoice(raw);
+  }
+
+  // --- plans (scopes charges:read / charges:write) ------------------------
+
+  /** `POST /v1/plans` (requires scope `charges:write`). Idempotent on `idempotencyKey` (generated if omitted). */
+  async createPlan(params: CreatePlanParams, idempotencyKey?: string): Promise<Plan> {
+    requireAmount(params.amount);
+    if (idempotencyKey !== undefined) validateIdempotencyKey(idempotencyKey);
+    const body: Record<string, unknown> = {
+      name: params.name,
+      amount: params.amount,
+      currency: params.currency,
+      interval_unit: params.intervalUnit,
+    };
+    if (params.description !== undefined) body["description"] = params.description;
+    if (params.intervalCount !== undefined) body["interval_count"] = params.intervalCount;
+    const raw = await this.#requestJson<RawPlan>("POST", "/v1/plans", {
+      body,
+      idempotencyKey: idempotencyKey ?? generateIdempotencyKey(),
+    });
+    return mapPlan(raw);
+  }
+
+  /** `GET /v1/plans/{id}` (requires scope `charges:read`). */
+  async getPlan(id: string): Promise<Plan> {
+    const raw = await this.#requestJson<RawPlan>("GET", `/v1/plans/${encodeURIComponent(id)}`, {});
+    return mapPlan(raw);
+  }
+
+  /** `GET /v1/plans` (requires scope `charges:read`). Not cursor-paginated; archived plans are hidden unless `includeArchived`. */
+  async listPlans(params: ListPlansParams = {}): Promise<ListPlansResponse> {
+    const qs = buildQuery({
+      limit: params.limit,
+      include_archived: params.includeArchived === undefined ? undefined : String(params.includeArchived),
+    });
+    const raw = await this.#requestJson<{ data: RawPlan[] }>("GET", `/v1/plans${qs}`, {});
+    return { data: raw.data.map(mapPlan) };
+  }
+
+  /** `POST /v1/plans/{id}/archive` (requires scope `charges:write`). Existing subscriptions keep running; new ones cannot use the plan. */
+  async archivePlan(id: string): Promise<Plan> {
+    const raw = await this.#requestJson<RawPlan>(
+      "POST",
+      `/v1/plans/${encodeURIComponent(id)}/archive`,
+      {},
+    );
+    return mapPlan(raw);
+  }
+
+  // --- subscriptions (scopes charges:read / charges:write) ----------------
+
+  /**
+   * `POST /v1/subscriptions` (requires scope `charges:write`). A
+   * subscription issues invoices on a schedule. Idempotent on
+   * `idempotencyKey` (generated if omitted).
+   */
+  async createSubscription(
+    params: CreateSubscriptionParams,
+    idempotencyKey?: string,
+  ): Promise<Subscription> {
+    if (params.amount !== undefined) requireAmount(params.amount);
+    if (idempotencyKey !== undefined) validateIdempotencyKey(idempotencyKey);
+    const body: Record<string, unknown> = {
+      customer_name: params.customerName,
+      customer_email: params.customerEmail,
+    };
+    if (params.planId !== undefined) body["plan_id"] = params.planId;
+    if (params.description !== undefined) body["description"] = params.description;
+    if (params.lineItems !== undefined) body["line_items"] = lineItemsToWire(params.lineItems);
+    if (params.template !== undefined) body["template"] = params.template;
+    if (params.amount !== undefined) body["amount"] = params.amount;
+    if (params.currency !== undefined) body["currency"] = params.currency;
+    if (params.intervalUnit !== undefined) body["interval_unit"] = params.intervalUnit;
+    if (params.intervalCount !== undefined) body["interval_count"] = params.intervalCount;
+    if (params.startDate !== undefined) body["start_date"] = params.startDate;
+    if (params.endAfterCount !== undefined) body["end_after_count"] = params.endAfterCount;
+    if (params.endDate !== undefined) body["end_date"] = params.endDate;
+    if (params.invoiceDueDays !== undefined) body["invoice_due_days"] = params.invoiceDueDays;
+    if (params.reminderOffsetsMinutes !== undefined) {
+      body["reminder_offsets_minutes"] = params.reminderOffsetsMinutes;
+    }
+    if (params.remindOnDueDate !== undefined) body["remind_on_due_date"] = params.remindOnDueDate;
+    const raw = await this.#requestJson<RawSubscription>("POST", "/v1/subscriptions", {
+      body,
+      idempotencyKey: idempotencyKey ?? generateIdempotencyKey(),
+    });
+    return mapSubscription(raw);
+  }
+
+  /** `GET /v1/subscriptions/{id}` (requires scope `charges:read`): the subscription with the invoices it issued. */
+  async getSubscription(id: string): Promise<SubscriptionDetail> {
+    const raw = await this.#requestJson<RawSubscriptionDetail>(
+      "GET",
+      `/v1/subscriptions/${encodeURIComponent(id)}`,
+      {},
+    );
+    return mapSubscriptionDetail(raw);
+  }
+
+  /** `GET /v1/subscriptions` (requires scope `charges:read`). A single cursor-paginated page. */
+  async listSubscriptions(params: ListSubscriptionsParams = {}): Promise<ListSubscriptionsResponse> {
+    const qs = buildQuery({
+      limit: params.limit,
+      starting_after: params.startingAfter,
+      status: params.status,
+    });
+    const raw = await this.#requestJson<{ data: RawSubscription[]; has_more: boolean }>(
+      "GET",
+      `/v1/subscriptions${qs}`,
+      {},
+    );
+    return { data: raw.data.map(mapSubscription), hasMore: raw.has_more };
+  }
+
+  /** `POST /v1/subscriptions/{id}/pause` (requires scope `charges:write`). 409 if the state does not allow it. */
+  async pauseSubscription(id: string): Promise<Subscription> {
+    const raw = await this.#requestJson<RawSubscription>(
+      "POST",
+      `/v1/subscriptions/${encodeURIComponent(id)}/pause`,
+      {},
+    );
+    return mapSubscription(raw);
+  }
+
+  /** `POST /v1/subscriptions/{id}/resume` (requires scope `charges:write`). 409 if the state does not allow it. */
+  async resumeSubscription(id: string): Promise<Subscription> {
+    const raw = await this.#requestJson<RawSubscription>(
+      "POST",
+      `/v1/subscriptions/${encodeURIComponent(id)}/resume`,
+      {},
+    );
+    return mapSubscription(raw);
+  }
+
+  /** `POST /v1/subscriptions/{id}/cancel` (requires scope `charges:write`). Optionally also cancels its open invoices. */
+  async cancelSubscription(
+    id: string,
+    options: CancelSubscriptionOptions = {},
+  ): Promise<Subscription> {
+    const raw = await this.#requestJson<RawSubscription>(
+      "POST",
+      `/v1/subscriptions/${encodeURIComponent(id)}/cancel`,
+      options.cancelOpenInvoices === undefined
+        ? {}
+        : { body: { cancel_open_invoices: options.cancelOpenInvoices } },
+    );
+    return mapSubscription(raw);
+  }
+
+  // --- events (scopes events:read / events:write) -------------------------
+
+  /** `GET /v1/events` (requires scope `events:read`): webhook events for this key's mode, newest first. */
+  async listEvents(params: ListEventsParams = {}): Promise<ListEventsResponse> {
+    const qs = buildQuery({
+      limit: params.limit,
+      starting_after: params.startingAfter,
+      type: params.type,
+      status: params.status,
+      "created[gte]": params.createdGte,
+      "created[lte]": params.createdLte,
+    });
+    const raw = await this.#requestJson<{ data: RawEvent[]; has_more: boolean }>(
+      "GET",
+      `/v1/events${qs}`,
+      {},
+    );
+    return { data: raw.data.map(mapEvent), hasMore: raw.has_more };
+  }
+
+  /** `GET /v1/events/{id}` (requires scope `events:read`): the event, its exact payload and every delivery attempt. */
+  async getEvent(id: string): Promise<MerchantEventDetail> {
+    const raw = await this.#requestJson<RawEventDetail>(
+      "GET",
+      `/v1/events/${encodeURIComponent(id)}`,
+      {},
+    );
+    return mapEventDetail(raw);
+  }
+
+  /**
+   * `POST /v1/events/{id}/redeliver` (requires scope `events:write`).
+   * Requeues the event for immediate delivery to the merchant's webhook
+   * endpoint with a fresh retry budget. Idempotent: an event already
+   * waiting returns `queued: false`.
+   */
+  async redeliverEvent(id: string): Promise<RedeliverEventResult> {
+    const raw = await this.#requestJson<RawEventDetail & { queued: boolean }>(
+      "POST",
+      `/v1/events/${encodeURIComponent(id)}/redeliver`,
+      {},
+    );
+    return { ...mapEventDetail(raw), queued: raw.queued === true };
   }
 
   /**

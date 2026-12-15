@@ -16,6 +16,20 @@ import {
 } from "@getwaffle/sdk";
 import * as z from "zod/v4";
 import { formatMoney } from "./format.js";
+import { registerBillingTools } from "./billing-tools.js";
+import {
+  amountSchema,
+  currencySchema,
+  dateSchema,
+  definitelyRejected,
+  errorResult,
+  idSchema,
+  idempotencyKeySchema,
+  modeSchema,
+  num,
+  refusalResult,
+  wrap,
+} from "./shared.js";
 import {
   MAX_ERROR_TEXT,
   MAX_QR,
@@ -44,11 +58,10 @@ export interface WaffleMcpServerOptions {
   writeGuard?: WriteGuard;
 }
 
-const modeSchema = z.enum(["live", "sandbox"]);
 const channelSchema = z.enum(["qris", "virtual_account"]);
 const chargeStatusSchema = z.enum(["pending", "paid", "failed", "expired"]);
 const payoutStatusSchema = z.enum(["pending", "held", "processing", "completed", "failed"]);
-const scopeSchema = z.enum(["charges:read", "charges:write", "payouts:read", "payouts:write", "balance:read"]);
+const scopeSchema = z.enum(["charges:read", "charges:write", "payouts:read", "payouts:write", "balance:read", "events:read", "events:write"]);
 const presetSchema = z.enum(["read_only", "accept_payments", "full", "custom"]);
 const feeBearerSchema = z.enum(["merchant", "customer"]);
 const checkoutChannelSelectionSchema = z.enum(["merchant", "payer"]);
@@ -122,22 +135,6 @@ const whoamiOutputSchema = z.object({
   scopes: z.array(scopeSchema),
 });
 
-const idSchema = z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:-]+$/, "must contain only letters, digits and _ . : -");
-const currencySchema = z.string().regex(/^[A-Z]{3}$/, "must be a 3-letter uppercase currency code, e.g. IDR");
-const amountSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
-const dateSchema = z
-  .string()
-  .max(40)
-  .regex(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2}))?$/, "must be RFC3339 or YYYY-MM-DD")
-  .refine((v) => !Number.isNaN(Date.parse(v)), "not a valid date");
-const idempotencyKeySchema = z
-  .string()
-  .min(8)
-  .max(128)
-  .regex(/^[A-Za-z0-9._:-]+$/, "must contain only letters, digits and _ . : -")
-  .describe(
-    "REQUIRED. A unique key (8-128 chars, letters/digits/._:-) that you generate ONCE per intended operation. On ANY error, timeout or uncertainty, retry with the SAME key and the SAME arguments; NEVER invent a new key for the same intended operation (that creates a duplicate). Use a new key only for a genuinely new operation the user asked for.",
-  );
 const metadataSchema = z
   .record(z.string().min(1).max(40), z.string().max(200))
   .refine((m) => Object.keys(m).length <= 20, "at most 20 metadata keys");
@@ -158,25 +155,7 @@ const listPayoutsInputSchema = z.object({
   createdLte: dateSchema.optional().describe("RFC3339 or YYYY-MM-DD"),
 });
 
-/** An ordinary tool-error result: content the model reads and can react to, never a thrown protocol error. The message is API-originated, so it is sanitized and truncated. */
-function errorResult(err: unknown): { content: [{ type: "text"; text: string }]; isError: true } {
-  const text =
-    err instanceof WaffleError
-      ? `${UNTRUSTED_PREFACE}\nWaffle API error (HTTP ${Number.isFinite(err.status) ? err.status : 0}): ${sanitizeText(err.message, MAX_ERROR_TEXT)}`
-      : sanitizeText(err instanceof Error ? err.message : String(err), MAX_ERROR_TEXT);
-  return { content: [{ type: "text", text }], isError: true };
-}
-
-/** Prefixes tool text that carries API-originated data with the untrusted-data notice. */
-function wrap(text: string): string {
-  return `${UNTRUSTED_PREFACE}\n${text}`;
-}
-
 // --- model-facing shaping: explicit allowlists, every string sanitized ------
-
-function num(n: unknown): number {
-  return typeof n === "number" && Number.isFinite(n) ? n : 0;
-}
 
 function shapeCharge(c: Charge) {
   const b = c.breakdown;
@@ -261,11 +240,6 @@ function shapeQuote(q: FeeQuote) {
   return { grossAmount: num(q.grossAmount), feeAmount: num(q.feeAmount), netAmount: num(q.netAmount), currency: sanitizeText(q.currency, 16) };
 }
 
-/** A hand-built tool-error result for a rejection that never touches the API (e.g. a missing `confirm: true`). */
-function refusalResult(text: string): { content: [{ type: "text"; text: string }]; isError: true } {
-  return { content: [{ type: "text", text }], isError: true };
-}
-
 /** Human-readable summary lines shared by create_charge and get_charge (input is already shaped). */
 function chargeSummaryLines(charge: ShapedCharge): string[] {
   const lines = [
@@ -290,11 +264,6 @@ function payoutSummaryLines(payout: ShapedPayout): string[] {
   if (payout.completedAt) lines.push(`Completed at: ${payout.completedAt}`);
   if (payout.failureReason) lines.push(`Failure reason: ${payout.failureReason}`);
   return lines;
-}
-
-/** Whether a failed write definitely did not happen (so its amount can be released from the session total). */
-function definitelyRejected(err: unknown): boolean {
-  return err instanceof WaffleError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 409;
 }
 
 /**
@@ -347,7 +316,7 @@ export async function createServer(options: WaffleMcpServerOptions): Promise<Mcp
     "idempotencyKey is REQUIRED and is passed to Waffle unchanged: generate one unique key per intended operation. On ANY error, timeout or uncertainty about the outcome, retry with the SAME idempotencyKey and identical arguments (check with the matching get/list tool if unsure). NEVER invent a new key for the same intended operation — that would create a duplicate. Reusing a key with different arguments is rejected.";
   const limitNote = `Per-call limit ${config.maxAmount} minor units; per-session cumulative limit ${config.sessionMaxAmount}.`;
 
-  const server = new McpServer({ name: "waffle", version: "0.1.0" });
+  const server = new McpServer({ name: "waffle", version: "0.2.0" });
 
   // Always available — no scope required.
 
@@ -749,6 +718,10 @@ export async function createServer(options: WaffleMcpServerOptions): Promise<Mcp
       },
     );
   }
+
+  // invoices, plans, subscriptions (charges:*) and events (events:*)
+
+  registerBillingTools({ server, client, scopes, writesAllowed, config, guard, mode, moneyNote, limitNote, retryRule });
 
   // balance:read
 

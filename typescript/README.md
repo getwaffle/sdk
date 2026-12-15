@@ -88,11 +88,13 @@ charges but can't look them up.
 
 | Scope | Grants |
 | --- | --- |
-| `charges:read` | `getCharge`, `listCharges`/`listChargesAutoPaging`, `getChargeReceipt`, `calculateFee` |
-| `charges:write` | `createCharge` |
+| `charges:read` | `getCharge`, `listCharges`/`listChargesAutoPaging`, `getChargeReceipt`, `calculateFee`, `getInvoice`, `listInvoices`, `getPlan`, `listPlans`, `getSubscription`, `listSubscriptions` |
+| `charges:write` | `createCharge`, `createInvoice`, `cancelInvoice`, `createPlan`, `archivePlan`, `createSubscription`, `pauseSubscription`, `resumeSubscription`, `cancelSubscription` |
 | `payouts:read` | `getBankAccount`, `getPayout`, `listPayouts`/`listPayoutsAutoPaging`, `getPayoutReceipt` |
 | `payouts:write` | `createPayout` |
 | `balance:read` | `getBalance` |
+| `events:read` | `listEvents`, `getEvent` |
+| `events:write` | `redeliverEvent` |
 
 `whoami()` and `listBanks()`/`healthz()` need no scope at all.
 
@@ -102,7 +104,7 @@ Keys are issued from one of four presets:
 | --- | --- |
 | `read_only` | `charges:read`, `payouts:read`, `balance:read` |
 | `accept_payments` | `charges:read`, `charges:write`, `balance:read` |
-| `full` | all five scopes |
+| `full` | every scope a key can hold |
 | `custom` | any other combination |
 
 Call `whoami()` once at startup to discover a key's `preset` and
@@ -387,6 +389,63 @@ settlement hold window does not count yet even if its status is
 ```ts
 const balance = await client.getBalance("IDR");
 // balance.currency, balance.amount
+```
+
+### Invoices
+
+Scopes: `charges:read` (get/list), `charges:write` (create/cancel). An invoice is
+a deferred charge emailed to the customer; every amount is an integer in the
+currency's minor unit (IDR: rupiah). Money fields are never floats.
+
+```ts
+const invoice = await client.createInvoice(
+  {
+    customerName: "Budi",
+    customerEmail: "budi@example.com",
+    currency: "IDR",
+    dueAt: "2026-12-31T00:00:00Z",
+    lineItems: [{ name: "Jasa desain", quantity: 2, unitAmount: 75000 }],
+  },
+  "invoice-order-42", // optional idempotency key; generated when omitted
+);
+// invoice.paymentUrl, invoice.status ("open" | "paid" | "expired" | "cancelled")
+
+const detail = await client.getInvoice(invoice.id); // + detail.charges, detail.emails
+const page = await client.listInvoices({ status: "open", limit: 20 }); // page.data, page.hasMore
+await client.cancelInvoice(invoice.id); // 409 WaffleError if the invoice is not open
+```
+
+### Plans and subscriptions
+
+Scopes: `charges:read` / `charges:write`. A subscription issues invoices on a
+schedule. `createPlan` and `createSubscription` take an optional idempotency
+key (generated when omitted), like `createCharge`.
+
+```ts
+const plan = await client.createPlan({ name: "Bulanan", amount: 50000, currency: "IDR", intervalUnit: "month" });
+const sub = await client.createSubscription({ planId: plan.id, customerName: "Budi", customerEmail: "budi@example.com", startDate: "2026-12-01" });
+
+await client.pauseSubscription(sub.id);
+await client.resumeSubscription(sub.id);
+await client.cancelSubscription(sub.id, { cancelOpenInvoices: true });
+
+await client.getSubscription(sub.id); // + the invoices it issued
+await client.listSubscriptions({ status: "active" });
+await client.listPlans({ includeArchived: false }); // not cursor-paginated: { data }
+await client.archivePlan(plan.id);
+```
+
+### Events
+
+Scopes: `events:read` (list/get), `events:write` (redeliver). An event is a
+webhook delivery Waffle queued for the merchant; its `id` is the
+`X-Waffle-Delivery` id your receiver sees. A key only sees events of its own
+mode.
+
+```ts
+const { data } = await client.listEvents({ status: "dead", type: "charge.paid" });
+const evt = await client.getEvent(data[0]!.id); // evt.data (exact payload), evt.attempts
+const res = await client.redeliverEvent(evt.id); // res.queued === false if it was already waiting
 ```
 
 ### `whoami()`

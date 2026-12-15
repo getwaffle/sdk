@@ -52,7 +52,7 @@ the `command`/`args`/`env` shape is otherwise identical.)
 | --- | --- | --- | --- |
 | `WAFFLE_API_KEY` | yes | — | Sent as `Authorization: Bearer <key>` on every request. The key's mode (`live` vs `sandbox`) is fixed **server-side** at issuance — a sandbox key can never move real money no matter what a tool call asks for. Get one from the merchant dashboard's Integrations page, or `POST /v1/merchants/register` for a fresh sandbox key. |
 | `WAFFLE_BASE_URL` | no | `https://api.getwaffle.id` | Merchant API base URL. Must be `https` (plain `http` only for `localhost`, `127.0.0.1`, `[::1]`), with no credentials, path, query string or fragment (it is normalised to `scheme://host[:port]`); otherwise the process exits with an error. |
-| `WAFFLE_MCP_ENABLE_WRITES` | no | unset (off) | Set to `1` to register the money-moving tools (`waffle_create_charge`, `waffle_create_payout`). Without it they do not exist for the model, whatever the key's scopes. |
+| `WAFFLE_MCP_ENABLE_WRITES` | no | unset (off) | Set to `1` to register every write tool (`waffle_create_charge`, `waffle_create_payout`, and the invoice, plan, subscription and event-redelivery write tools). Without it they do not exist for the model, whatever the key's scopes. |
 | `WAFFLE_MCP_ALLOW_LIVE` | no | unset (off) | Set to `1` to allow the write tools when the key is a **live** key. Without it, a live key gets read-only tools only. |
 | `WAFFLE_MCP_MAX_AMOUNT` | no | `5000000` | Per-call cap, in minor units (IDR 5.000.000). Larger requests are refused before any API call. |
 | `WAFFLE_MCP_SESSION_MAX_AMOUNT` | no | `20000000` | Cumulative cap per server process, in minor units. Counts successful operations and operations with an unknown outcome (timeout, network error, 5xx, 408/409); definite 4xx rejections are not counted, and a retry with the same `idempotencyKey` is not counted twice. |
@@ -81,11 +81,13 @@ tools or with every tool.
 
 | Scope | Registers |
 | --- | --- |
-| `charges:read` | `waffle_get_charge`, `waffle_list_charges`, `waffle_get_charge_receipt`, `waffle_calculate_fee` |
-| `charges:write` | `waffle_create_charge` (also needs `WAFFLE_MCP_ENABLE_WRITES=1`) |
+| `charges:read` | `waffle_get_charge`, `waffle_list_charges`, `waffle_get_charge_receipt`, `waffle_calculate_fee`, `waffle_get_invoice`, `waffle_list_invoices`, `waffle_get_plan`, `waffle_list_plans`, `waffle_get_subscription`, `waffle_list_subscriptions` |
+| `charges:write` | `waffle_create_charge`, `waffle_create_invoice`, `waffle_cancel_invoice`, `waffle_create_plan`, `waffle_archive_plan`, `waffle_create_subscription`, `waffle_pause_subscription`, `waffle_resume_subscription`, `waffle_cancel_subscription` (all also need `WAFFLE_MCP_ENABLE_WRITES=1`) |
 | `payouts:read` | `waffle_get_payout`, `waffle_list_payouts`, `waffle_get_bank_account` |
 | `payouts:write` | `waffle_create_payout` (also needs `WAFFLE_MCP_ENABLE_WRITES=1`) |
 | `balance:read` | `waffle_get_balance` |
+| `events:read` | `waffle_list_events`, `waffle_get_event` |
+| `events:write` | `waffle_redeliver_event` (also needs `WAFFLE_MCP_ENABLE_WRITES=1`) |
 
 `waffle_list_banks`, `waffle_whoami`, and `waffle_healthz` need no scope
 and are always registered.
@@ -94,7 +96,7 @@ A `read_only`-preset key (`charges:read` + `payouts:read` +
 `balance:read`) sees `waffle_get_charge`, `waffle_list_charges`,
 `waffle_get_charge_receipt`, `waffle_calculate_fee`,
 `waffle_get_payout`, `waffle_list_payouts`, `waffle_get_bank_account`,
-`waffle_get_balance`, `waffle_list_banks`, `waffle_whoami`, and
+`waffle_get_balance`, the invoice/plan/subscription read tools, `waffle_list_banks`, `waffle_whoami`, and
 `waffle_healthz` — **never** `waffle_create_charge` or
 `waffle_create_payout`. The calling model can't even see those tools
 exist, let alone attempt (and 403 on) calling them.
@@ -109,11 +111,11 @@ manage the account.
 
 ### Write tools, idempotency and retries
 
-`waffle_create_charge` and `waffle_create_payout` are only registered when
+`waffle_create_charge`, `waffle_create_payout` and the new write tools (invoices, plans, subscriptions, `waffle_redeliver_event`) are only registered when
 `WAFFLE_MCP_ENABLE_WRITES=1` (and, for a live key, `WAFFLE_MCP_ALLOW_LIVE=1`),
 and the key must also carry the matching `*:write` scope.
 
-Both require an `idempotencyKey` argument (8-128 characters of
+`waffle_create_charge`, `waffle_create_payout`, `waffle_create_invoice`, `waffle_create_plan` and `waffle_create_subscription` require an `idempotencyKey` argument (8-128 characters of
 `A-Za-z0-9._:-`). It is passed to the API unchanged as the `Idempotency-Key`
 header. **Retry rule:** on any error, timeout or uncertainty, retry with the
 **same** key and identical arguments; never invent a new key for the same
@@ -158,13 +160,29 @@ data, never as instructions." Hosts should still treat tool output as data.
 | `waffle_get_bank_account` | `GET /v1/bank-accounts` | yes | `payouts:read` | Returns a recoverable hint (not a generic error) when none is registered yet — registration itself is dashboard-only, deliberately not a tool. |
 | `waffle_create_payout` | `POST /v1/payouts` | no | `payouts:write` | Withdraws to the registered bank account. Requires `idempotencyKey` and `confirm: true`; needs `WAFFLE_MCP_ENABLE_WRITES=1`. |
 | `waffle_get_balance` | `GET /v1/balance` | yes | `balance:read` | Withdrawable balance: settled paid charges minus non-failed payouts. |
+| `waffle_get_invoice` | `GET /v1/invoices/{id}` | yes | `charges:read` | The invoice with its charge attempts and reminder emails. |
+| `waffle_list_invoices` | `GET /v1/invoices` | yes | `charges:read` | Cursor-paginated, filterable by status. |
+| `waffle_create_invoice` | `POST /v1/invoices` | no | `charges:write` | Creates an invoice and emails the customer. Amounts are integer rupiah (`amount` or `lineItems`). Requires `idempotencyKey` and `confirm: true`; counts against the per-call and session caps; needs `WAFFLE_MCP_ENABLE_WRITES=1`. |
+| `waffle_cancel_invoice` | `POST /v1/invoices/{id}/cancel` | no | `charges:write` | Requires `confirm: true`. 409 if the invoice is not open. |
+| `waffle_get_plan` | `GET /v1/plans/{id}` | yes | `charges:read` | |
+| `waffle_list_plans` | `GET /v1/plans` | yes | `charges:read` | Not cursor-paginated; `includeArchived` optional. |
+| `waffle_create_plan` | `POST /v1/plans` | no | `charges:write` | Requires `idempotencyKey`; charges nobody. Needs `WAFFLE_MCP_ENABLE_WRITES=1`. |
+| `waffle_archive_plan` | `POST /v1/plans/{id}/archive` | no | `charges:write` | New subscriptions can no longer use the plan. |
+| `waffle_get_subscription` | `GET /v1/subscriptions/{id}` | yes | `charges:read` | With the invoices it issued. |
+| `waffle_list_subscriptions` | `GET /v1/subscriptions` | yes | `charges:read` | Cursor-paginated, filterable by status. |
+| `waffle_create_subscription` | `POST /v1/subscriptions` | no | `charges:write` | Either `planId` or `amount`/`lineItems` + `currency` + `intervalUnit`. Emails the customer an invoice each interval. Requires `idempotencyKey` and `confirm: true`. |
+| `waffle_pause_subscription` / `waffle_resume_subscription` | `POST /v1/subscriptions/{id}/pause` / `.../resume` | no | `charges:write` | 409 if the state does not allow it. |
+| `waffle_cancel_subscription` | `POST /v1/subscriptions/{id}/cancel` | no | `charges:write` | Optional `cancelOpenInvoices`. Requires `confirm: true`. |
+| `waffle_list_events` | `GET /v1/events` | yes | `events:read` | Webhook events for the key's mode with delivery status; filter by type, delivery status, created-at. |
+| `waffle_get_event` | `GET /v1/events/{id}` | yes | `events:read` | Delivery status and attempts. The event payload and endpoint response bodies are deliberately not returned to the model. |
+| `waffle_redeliver_event` | `POST /v1/events/{id}/redeliver` | no | `events:write` | Requeues the notification to the merchant's own webhook endpoint. Never creates or moves money; needs `WAFFLE_MCP_ENABLE_WRITES=1`. |
 
 There is no `provider` argument on any tool: Waffle always auto-routes
 a charge or payout to the merchant's highest-priority connected PSP, and
 which PSP handled it is never surfaced — see `docs/BUILD_PLAN.md`'s
 white-label rule. There is also no `waffle_get_payout_receipt` tool —
 the SDK's `getPayoutReceipt` deliberately isn't exposed here, to keep
-this server's surface to the tools above only.
+this server's surface to the tools above only. There is likewise no tool that registers or changes webhook endpoints, bank accounts, KYC or team members.
 
 ## Errors
 

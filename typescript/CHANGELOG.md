@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+- Invoices: `createInvoice`, `getInvoice`, `listInvoices`, `cancelInvoice` (scopes `charges:read` / `charges:write`).
+- Plans and subscriptions: `createPlan`, `getPlan`, `listPlans`, `archivePlan`, `createSubscription`, `getSubscription`, `listSubscriptions`, `pauseSubscription`, `resumeSubscription`, `cancelSubscription` (scopes `charges:read` / `charges:write`).
+- Events: `listEvents`, `getEvent`, `redeliverEvent` (scopes `events:read` / `events:write`). `Scope` now includes `events:read` and `events:write`.
+- Matching request/response types exported from the package root.
+
 ## Unreleased
 
 ### Security
