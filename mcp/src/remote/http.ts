@@ -272,6 +272,8 @@ export function createRemoteApp(opts: RemoteAppOptions): RemoteApp {
     });
     handle(req, res, ctl)
       .then((status) => {
+        // The orchestrator's health check fires every few seconds; do not drown the log in it.
+        if (status === 200 && logPath(req.url) === "/healthz") return;
         log.info("request", { method: req.method, path: logPath(req.url), status, ms: now() - started });
       })
       .catch((err: unknown) => {
