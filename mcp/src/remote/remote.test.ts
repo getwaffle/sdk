@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { parseRemoteConfig, type RemoteConfig } from "./config.js";
-import { createRemoteApp, type RemoteApp } from "./http.js";
+import { createRemoteApp, logPath, type RemoteApp } from "./http.js";
 import { buildProxyMatcher, clientIp } from "./clientip.js";
 import { makeLogger, makeRedactor } from "./redact.js";
 import { RateLimiter } from "./ratelimit.js";
@@ -670,5 +670,17 @@ describe("RateLimiter", () => {
     expect(rl.hit("a").ok).toBe(false);
     t = 1001;
     expect(rl.hit("a").ok).toBe(true);
+  });
+});
+
+describe("logPath", () => {
+  it("names known paths and client probes, and hides everything else", () => {
+    expect(logPath("/mcp")).toBe("/mcp");
+    expect(logPath("/favicon.ico")).toBe("/favicon.ico");
+    expect(logPath("/.well-known/openid-configuration?x=1")).toBe("/.well-known/openid-configuration");
+    expect(logPath("/.well-known/oauth-authorization-server/mcp")).toBe("/.well-known/oauth-authorization-server/mcp");
+    expect(logPath("/wp-login.php")).toBe("other");
+    expect(logPath("/mcp/../../etc/passwd")).toBe("other");
+    expect(logPath(undefined)).toBe("other");
   });
 });

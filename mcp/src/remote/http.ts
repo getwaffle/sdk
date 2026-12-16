@@ -333,8 +333,22 @@ interface LogContext {
   client?: string;
 }
 
+/**
+ * Paths that are not served but are worth naming in the log: what OAuth/MCP clients and browsers probe on a new
+ * host (discovery fallbacks, icons). Without them every such 404 reads "other" and cannot be told from a scanner.
+ */
+const PROBE_PATHS = new Set([
+  "/",
+  "/favicon.ico",
+  "/robots.txt",
+  "/.well-known/openid-configuration",
+  "/.well-known/oauth-authorization-server/mcp",
+  "/.well-known/openid-configuration/mcp",
+  "/mcp/.well-known/openid-configuration",
+]);
+
 /** Only known paths are logged verbatim, so a scanner cannot fill the log with arbitrary text. */
-function logPath(url: string | undefined): string {
+export function logPath(url: string | undefined): string {
   const p = (url ?? "").split("?")[0] ?? "";
-  return p === "/mcp" || p === "/healthz" || PRM_PATHS.has(p) ? p : "other";
+  return p === "/mcp" || p === "/healthz" || PRM_PATHS.has(p) || PROBE_PATHS.has(p) ? p : "other";
 }
