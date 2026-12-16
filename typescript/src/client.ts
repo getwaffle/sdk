@@ -22,8 +22,14 @@ import {
   type RawSubscription,
   type RawSubscriptionDetail,
 } from "./billing.js";
+import { createPaymentLinkBody, mapPaymentLink, updatePaymentLinkBody, type RawPaymentLink } from "./paymentlinks.js";
 import { generateIdempotencyKey, validateIdempotencyKey } from "./idempotency.js";
 import type {
+  CreatePaymentLinkParams,
+  ListPaymentLinksParams,
+  ListPaymentLinksResponse,
+  PaymentLink,
+  UpdatePaymentLinkParams,
   Balance,
   Bank,
   BankAccount,
@@ -713,6 +719,73 @@ export class WaffleClient {
     return mapInvoice(raw);
   }
 
+  // --- payment links (scopes charges:read / charges:write) ----------------
+
+  /**
+   * `POST /v1/payment-links` (requires scope `charges:write`). A reusable payment page: every payer who pays
+   * makes one ordinary charge. The mode comes from the API key. `idempotencyKey` is optional; if omitted, one
+   * is generated. Retrying the same key returns the original link instead of creating a second one.
+   */
+  async createPaymentLink(params: CreatePaymentLinkParams, idempotencyKey?: string): Promise<PaymentLink> {
+    for (const v of [params.amount, params.minAmount, params.maxAmount]) {
+      if (v !== undefined) requireAmount(v);
+    }
+    if (idempotencyKey !== undefined) validateIdempotencyKey(idempotencyKey);
+    const raw = await this.#requestJson<RawPaymentLink>("POST", "/v1/payment-links", {
+      body: createPaymentLinkBody(params),
+      idempotencyKey: idempotencyKey ?? generateIdempotencyKey(),
+    });
+    return mapPaymentLink(raw);
+  }
+
+  /** `GET /v1/payment-links/{id}` (requires scope `charges:read`). */
+  async getPaymentLink(id: string): Promise<PaymentLink> {
+    const raw = await this.#requestJson<RawPaymentLink>("GET", `/v1/payment-links/${encodeURIComponent(id)}`, {});
+    return mapPaymentLink(raw);
+  }
+
+  /** `GET /v1/payment-links` (requires scope `charges:read`). A single cursor-paginated page, newest first. */
+  async listPaymentLinks(params: ListPaymentLinksParams = {}): Promise<ListPaymentLinksResponse> {
+    const qs = buildQuery({
+      limit: params.limit,
+      starting_after: params.startingAfter,
+      status: params.status,
+    });
+    const raw = await this.#requestJson<{ data: RawPaymentLink[]; has_more: boolean }>(
+      "GET",
+      `/v1/payment-links${qs}`,
+      {},
+    );
+    return { data: raw.data.map(mapPaymentLink), hasMore: raw.has_more };
+  }
+
+  /**
+   * `PATCH /v1/payment-links/{id}` (requires scope `charges:write`). A field left out is unchanged;
+   * `expiresAt`, `maxPayments` and `metadata` set to `null` clear them. 409 if `amountType` changes after the
+   * link has a paid charge, or the new slug is taken.
+   */
+  async updatePaymentLink(id: string, params: UpdatePaymentLinkParams): Promise<PaymentLink> {
+    for (const v of [params.amount, params.minAmount, params.maxAmount]) {
+      if (v !== undefined) requireAmount(v);
+    }
+    const raw = await this.#requestJson<RawPaymentLink>("PATCH", `/v1/payment-links/${encodeURIComponent(id)}`, {
+      body: updatePaymentLinkBody(params),
+    });
+    return mapPaymentLink(raw);
+  }
+
+  /** `POST /v1/payment-links/{id}/activate` (requires scope `charges:write`). Idempotent. */
+  async activatePaymentLink(id: string): Promise<PaymentLink> {
+    const raw = await this.#requestJson<RawPaymentLink>("POST", `/v1/payment-links/${encodeURIComponent(id)}/activate`, {});
+    return mapPaymentLink(raw);
+  }
+
+  /** `POST /v1/payment-links/{id}/deactivate` (requires scope `charges:write`). The page stops accepting payments; activate undoes it. */
+  async deactivatePaymentLink(id: string): Promise<PaymentLink> {
+    const raw = await this.#requestJson<RawPaymentLink>("POST", `/v1/payment-links/${encodeURIComponent(id)}/deactivate`, {});
+    return mapPaymentLink(raw);
+  }
+
   // --- plans (scopes charges:read / charges:write) ------------------------
 
   /** `POST /v1/plans` (requires scope `charges:write`). Idempotent on `idempotencyKey` (generated if omitted). */
@@ -980,7 +1053,7 @@ export class WaffleClient {
   }
 
   async #exec<T>(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "PATCH",
     path: string,
     init: { headers?: Record<string, string>; body?: string },
     handle: (res: Response, signal: AbortSignal) => Promise<T>,
@@ -1021,7 +1094,7 @@ export class WaffleClient {
   }
 
   async #requestJson<T>(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "PATCH",
     path: string,
     opts: { body?: Record<string, unknown>; idempotencyKey?: string },
   ): Promise<T> {

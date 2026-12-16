@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+- Payment link tools. Read (`charges:read`): `waffle_list_payment_links`, `waffle_get_payment_link`. Write (`charges:write`): `waffle_create_payment_link`, `waffle_update_payment_link`, `waffle_deactivate_payment_link`, `waffle_activate_payment_link`. A payment link is a reusable public payment page; each result carries its public URL.
+  - Write tools need `confirm: true`, and are registered only when the write gates allow it (`WAFFLE_MCP_ENABLE_WRITES=1`, plus `WAFFLE_MCP_ALLOW_LIVE=1` for a live key) or, remotely, by the grant's scope alone. A read-only key or grant sees only the two read tools.
+  - `waffle_create_payment_link` requires an `idempotencyKey`. The per-call and per-session amount caps apply to `amount` of a fixed link and to `maxAmount` of an open one; `waffle_update_payment_link` applies the per-call cap to `amount`, `minAmount` and `maxAmount`.
+  - The mode (sandbox or live) comes from the API key or OAuth grant, never from an argument; the tool descriptions say so.
+
+### Changed
+- Requires `@getwaffle/sdk` 0.4.0 or later (payment links).
+
 ## 0.3.1
 
 ### Changed

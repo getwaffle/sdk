@@ -18,6 +18,7 @@ import * as z from "zod/v4";
 import { formatMoney } from "./format.js";
 import { VERSION } from "./version.js";
 import { registerBillingTools } from "./billing-tools.js";
+import { registerPaymentLinkTools } from "./payment-link-tools.js";
 import { scopeNote } from "./tool-scopes.js";
 import {
   amountSchema,
@@ -786,7 +787,12 @@ function buildServer({ client, who, config, guard, writesAllowed }: BuildContext
 
   // invoices, plans, subscriptions (charges:*) and events (events:*)
 
-  registerBillingTools({ server, client, scopes, writesAllowed, config, guard, mode, moneyNote, limitNote, retryRule });
+  const billingCtx = { server, client, scopes, writesAllowed, config, guard, mode, moneyNote, limitNote, retryRule };
+  registerBillingTools(billingCtx);
+
+  // payment links (charges:*)
+
+  registerPaymentLinkTools(billingCtx);
 
   // balance:read
 

@@ -88,8 +88,8 @@ charges but can't look them up.
 
 | Scope | Grants |
 | --- | --- |
-| `charges:read` | `getCharge`, `listCharges`/`listChargesAutoPaging`, `getChargeReceipt`, `calculateFee`, `getInvoice`, `listInvoices`, `getPlan`, `listPlans`, `getSubscription`, `listSubscriptions` |
-| `charges:write` | `createCharge`, `createInvoice`, `cancelInvoice`, `createPlan`, `archivePlan`, `createSubscription`, `pauseSubscription`, `resumeSubscription`, `cancelSubscription` |
+| `charges:read` | `getCharge`, `listCharges`/`listChargesAutoPaging`, `getChargeReceipt`, `calculateFee`, `getInvoice`, `listInvoices`, `getPaymentLink`, `listPaymentLinks`, `getPlan`, `listPlans`, `getSubscription`, `listSubscriptions` |
+| `charges:write` | `createCharge`, `createInvoice`, `cancelInvoice`, `createPaymentLink`, `updatePaymentLink`, `activatePaymentLink`, `deactivatePaymentLink`, `createPlan`, `archivePlan`, `createSubscription`, `pauseSubscription`, `resumeSubscription`, `cancelSubscription` |
 | `payouts:read` | `getBankAccount`, `getPayout`, `listPayouts`/`listPayoutsAutoPaging`, `getPayoutReceipt` |
 | `payouts:write` | `createPayout` |
 | `balance:read` | `getBalance` |
@@ -413,6 +413,29 @@ const invoice = await client.createInvoice(
 const detail = await client.getInvoice(invoice.id); // + detail.charges, detail.emails
 const page = await client.listInvoices({ status: "open", limit: 20 }); // page.data, page.hasMore
 await client.cancelInvoice(invoice.id); // 409 WaffleError if the invoice is not open
+```
+
+### Payment links
+
+Scopes: `charges:read` (get/list), `charges:write` (create/update/activate/deactivate).
+A payment link is a reusable public payment page: every payer who opens
+`link.url` and pays makes one ordinary charge. Amounts are integers in the
+currency's minor unit (IDR: rupiah). The mode (sandbox or live) comes from the
+API key and cannot be sent.
+
+```ts
+// Fixed price: amount. Open price: minAmount + maxAmount, no amount.
+const link = await client.createPaymentLink(
+  { title: "Kopi susu", amountType: "fixed", amount: 25000, maxPayments: 100 },
+  "link-kopi-susu", // optional idempotency key; generated when omitted
+);
+// link.url, link.status ("active" | "inactive" | "expired" | "completed"), link.paidCount
+
+await client.getPaymentLink(link.id);
+await client.listPaymentLinks({ status: "active", limit: 20 }); // .data, .hasMore
+await client.updatePaymentLink(link.id, { title: "Kopi susu besar", maxPayments: null }); // null clears a limit
+await client.deactivatePaymentLink(link.id); // the page stops accepting payments
+await client.activatePaymentLink(link.id);
 ```
 
 ### Plans and subscriptions

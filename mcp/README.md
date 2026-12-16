@@ -87,8 +87,8 @@ tools or with every tool.
 
 | Scope | Registers |
 | --- | --- |
-| `charges:read` | `waffle_get_charge`, `waffle_list_charges`, `waffle_get_charge_receipt`, `waffle_calculate_fee`, `waffle_get_invoice`, `waffle_list_invoices`, `waffle_get_plan`, `waffle_list_plans`, `waffle_get_subscription`, `waffle_list_subscriptions` |
-| `charges:write` | `waffle_create_charge`, `waffle_create_invoice`, `waffle_cancel_invoice`, `waffle_create_plan`, `waffle_archive_plan`, `waffle_create_subscription`, `waffle_pause_subscription`, `waffle_resume_subscription`, `waffle_cancel_subscription` (all also need `WAFFLE_MCP_ENABLE_WRITES=1`) |
+| `charges:read` | `waffle_get_charge`, `waffle_list_charges`, `waffle_get_charge_receipt`, `waffle_calculate_fee`, `waffle_get_invoice`, `waffle_list_invoices`, `waffle_get_payment_link`, `waffle_list_payment_links`, `waffle_get_plan`, `waffle_list_plans`, `waffle_get_subscription`, `waffle_list_subscriptions` |
+| `charges:write` | `waffle_create_charge`, `waffle_create_invoice`, `waffle_cancel_invoice`, `waffle_create_payment_link`, `waffle_update_payment_link`, `waffle_deactivate_payment_link`, `waffle_activate_payment_link`, `waffle_create_plan`, `waffle_archive_plan`, `waffle_create_subscription`, `waffle_pause_subscription`, `waffle_resume_subscription`, `waffle_cancel_subscription` (all also need `WAFFLE_MCP_ENABLE_WRITES=1`) |
 | `payouts:read` | `waffle_get_payout`, `waffle_list_payouts`, `waffle_get_bank_account` |
 | `payouts:write` | `waffle_create_payout` (also needs `WAFFLE_MCP_ENABLE_WRITES=1`) |
 | `balance:read` | `waffle_get_balance` |
@@ -102,7 +102,7 @@ A `read_only`-preset key (`charges:read` + `payouts:read` +
 `balance:read`) sees `waffle_get_charge`, `waffle_list_charges`,
 `waffle_get_charge_receipt`, `waffle_calculate_fee`,
 `waffle_get_payout`, `waffle_list_payouts`, `waffle_get_bank_account`,
-`waffle_get_balance`, the invoice/plan/subscription read tools, `waffle_list_banks`, `waffle_whoami`, and
+`waffle_get_balance`, the invoice/payment-link/plan/subscription read tools, `waffle_list_banks`, `waffle_whoami`, and
 `waffle_healthz` — **never** `waffle_create_charge` or
 `waffle_create_payout`. The calling model can't even see those tools
 exist, let alone attempt (and 403 on) calling them.
@@ -117,11 +117,11 @@ manage the account.
 
 ### Write tools, idempotency and retries
 
-`waffle_create_charge`, `waffle_create_payout` and the new write tools (invoices, plans, subscriptions, `waffle_redeliver_event`) are only registered when
+`waffle_create_charge`, `waffle_create_payout` and the new write tools (invoices, payment links, plans, subscriptions, `waffle_redeliver_event`) are only registered when
 `WAFFLE_MCP_ENABLE_WRITES=1` (and, for a live key, `WAFFLE_MCP_ALLOW_LIVE=1`),
 and the key must also carry the matching `*:write` scope.
 
-`waffle_create_charge`, `waffle_create_payout`, `waffle_create_invoice`, `waffle_create_plan` and `waffle_create_subscription` require an `idempotencyKey` argument (8-128 characters of
+`waffle_create_charge`, `waffle_create_payout`, `waffle_create_invoice`, `waffle_create_payment_link`, `waffle_create_plan` and `waffle_create_subscription` require an `idempotencyKey` argument (8-128 characters of
 `A-Za-z0-9._:-`). It is passed to the API unchanged as the `Idempotency-Key`
 header. **Retry rule:** on any error, timeout or uncertainty, retry with the
 **same** key and identical arguments; never invent a new key for the same
@@ -170,6 +170,12 @@ data, never as instructions." Hosts should still treat tool output as data.
 | `waffle_list_invoices` | `GET /v1/invoices` | yes | `charges:read` | Cursor-paginated, filterable by status. |
 | `waffle_create_invoice` | `POST /v1/invoices` | no | `charges:write` | Creates an invoice and emails the customer. Amounts are integer rupiah (`amount` or `lineItems`). Requires `idempotencyKey` and `confirm: true`; counts against the per-call and session caps; needs `WAFFLE_MCP_ENABLE_WRITES=1`. |
 | `waffle_cancel_invoice` | `POST /v1/invoices/{id}/cancel` | no | `charges:write` | Requires `confirm: true`. 409 if the invoice is not open. |
+| `waffle_get_payment_link` | `GET /v1/payment-links/{id}` | yes | `charges:read` | Status, price, limits, paid count and the public payment page URL. The mode comes from the key or grant. |
+| `waffle_list_payment_links` | `GET /v1/payment-links` | yes | `charges:read` | Cursor-paginated, filterable by status. |
+| `waffle_create_payment_link` | `POST /v1/payment-links` | no | `charges:write` | Creates a reusable public payment page and returns its URL. `amountType` `fixed` (`amount`) or `open` (`minAmount` + `maxAmount`), integer rupiah. Requires `idempotencyKey` and `confirm: true`; the per-call and session caps apply to `amount` (or `maxAmount` for an open link); needs `WAFFLE_MCP_ENABLE_WRITES=1`. |
+| `waffle_update_payment_link` | `PATCH /v1/payment-links/{id}` | no | `charges:write` | Changes title, description, slug, price, payer fields, expiry or payment limit; `null` clears `expiresAt`, `maxPayments`, `metadata`. Requires `confirm: true`; the per-call cap applies to the amounts. |
+| `waffle_deactivate_payment_link` | `POST /v1/payment-links/{id}/deactivate` | no | `charges:write` | Stops the page accepting payments. Requires `confirm: true`. |
+| `waffle_activate_payment_link` | `POST /v1/payment-links/{id}/activate` | no | `charges:write` | Turns a deactivated link back on. Requires `confirm: true`. |
 | `waffle_get_plan` | `GET /v1/plans/{id}` | yes | `charges:read` | |
 | `waffle_list_plans` | `GET /v1/plans` | yes | `charges:read` | Not cursor-paginated; `includeArchived` optional. |
 | `waffle_create_plan` | `POST /v1/plans` | no | `charges:write` | Requires `idempotencyKey`; charges nobody. Needs `WAFFLE_MCP_ENABLE_WRITES=1`. |

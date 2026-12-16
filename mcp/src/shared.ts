@@ -14,6 +14,11 @@ export const dateSchema = z
   .max(40)
   .regex(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2}))?$/, "must be RFC3339 or YYYY-MM-DD")
   .refine((v) => !Number.isNaN(Date.parse(v)), "not a valid date");
+export const rfc3339Schema = z
+  .string()
+  .max(40)
+  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/, "must be an RFC 3339 timestamp, e.g. 2026-12-31T00:00:00+07:00")
+  .refine((v) => !Number.isNaN(Date.parse(v)), "not a valid timestamp");
 export const idempotencyKeySchema = z
   .string()
   .min(8)

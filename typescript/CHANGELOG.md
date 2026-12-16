@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+- Payment links: `createPaymentLink`, `getPaymentLink`, `listPaymentLinks`, `updatePaymentLink`, `activatePaymentLink`, `deactivatePaymentLink` (scopes `charges:read` / `charges:write`), with the `PaymentLink`, `CreatePaymentLinkParams`, `UpdatePaymentLinkParams` and `ListPaymentLinksParams` types. A payment link is a reusable public page (`link.url`) where each payer who pays makes one ordinary charge. Amounts are integer rupiah; `createPaymentLink` sends an `Idempotency-Key` (generated when omitted). The mode comes from the API key and cannot be sent. `updatePaymentLink` sends `PATCH`, and `null` clears `expiresAt`, `maxPayments` and `metadata`.
+
 ## 0.3.1
 
 ### Added

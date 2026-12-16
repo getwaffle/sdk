@@ -625,3 +625,103 @@ export interface ListEventsResponse {
   data: MerchantEvent[];
   hasMore: boolean;
 }
+
+// --- payment links ----------------------------------------------------------
+
+export type PaymentLinkStatus = "active" | "inactive" | "expired" | "completed";
+
+/** `"fixed"`: the link has one price. `"open"`: the payer enters an amount between `minAmount` and `maxAmount`. */
+export type PaymentLinkAmountType = "fixed" | "open";
+
+/** Whether the payer must give, may give, or is not asked for a field. */
+export type PayerFieldRequirement = "required" | "optional" | "off";
+
+/** What the payment page asks the payer for. Server defaults: name and email required, phone off. */
+export interface PaymentLinkPayerFields {
+  name?: PayerFieldRequirement | undefined;
+  email?: PayerFieldRequirement | undefined;
+  phone?: PayerFieldRequirement | undefined;
+}
+
+/**
+ * Request body for `POST /v1/payment-links` (scope `charges:write`). The mode (sandbox or live) comes from the
+ * API key or OAuth grant and cannot be sent. Amounts are integers in the currency's minor unit (IDR: rupiah).
+ * A `fixed` link needs `amount`; an `open` link needs `minAmount` and `maxAmount` and no `amount`.
+ */
+export interface CreatePaymentLinkParams {
+  title: string;
+  description?: string;
+  /** Custom slug: 3-48 chars of a-z, 0-9 and hyphen. Omitted: the server picks a random one. */
+  slug?: string;
+  amountType: PaymentLinkAmountType;
+  amount?: number;
+  minAmount?: number;
+  maxAmount?: number;
+  /** Defaults to "IDR". */
+  currency?: Currency;
+  payerFields?: PaymentLinkPayerFields;
+  /** RFC 3339 timestamp, in the future. */
+  expiresAt?: string;
+  /** Stop accepting payments after this many paid charges. */
+  maxPayments?: number;
+  metadata?: Record<string, string>;
+}
+
+/**
+ * Request body for `PATCH /v1/payment-links/{id}`. A field left out is unchanged. `expiresAt`, `maxPayments`
+ * and `metadata` set to `null` clear them. `amountType` cannot change once the link has a paid charge.
+ */
+export interface UpdatePaymentLinkParams {
+  title?: string;
+  description?: string;
+  slug?: string;
+  amountType?: PaymentLinkAmountType;
+  amount?: number;
+  minAmount?: number;
+  maxAmount?: number;
+  payerFields?: PaymentLinkPayerFields;
+  expiresAt?: string | null;
+  maxPayments?: number | null;
+  metadata?: Record<string, string> | null;
+}
+
+export interface PaymentLink {
+  id: string;
+  mode: Mode;
+  livemode: boolean;
+  status: PaymentLinkStatus;
+  slug: string;
+  /** The public payment page, e.g. https://getwaffle.id/l/{slug}. */
+  url: string;
+  title: string;
+  description?: string;
+  metadata: Record<string, string>;
+  amountType: PaymentLinkAmountType;
+  /** Set on a fixed link, `null` on an open one. */
+  amount: number | null;
+  minAmount: number | null;
+  maxAmount: number | null;
+  currency: string;
+  payerFields: { name: PayerFieldRequirement; email: PayerFieldRequirement; phone: PayerFieldRequirement };
+  expiresAt: string | null;
+  maxPayments: number | null;
+  paidCount: number;
+  createdBy: string;
+  createdVia: string;
+  deactivatedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ListPaymentLinksParams {
+  /** Default 20, max 100. */
+  limit?: number;
+  /** Cursor: the `id` of the last payment link from a previous page. */
+  startingAfter?: string;
+  status?: PaymentLinkStatus;
+}
+
+export interface ListPaymentLinksResponse {
+  data: PaymentLink[];
+  hasMore: boolean;
+}

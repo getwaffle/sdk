@@ -1,6 +1,6 @@
 {
   "name": "@getwaffle/mcp",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "MCP server exposing the Waffle merchant API as tools for AI agents: stdio (waffle-mcp, API key) and remote Streamable HTTP with OAuth (waffle-mcp-http)",
   "type": "module",
   "bin": {
