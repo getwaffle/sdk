@@ -335,8 +335,10 @@ export interface RemoteServerOptions {
   who: WhoAmI;
   /** Spend/idempotency state for this caller (one per token, held by the transport). */
   writeGuard: WriteGuard;
-  /** Environment for the amount caps and return-URL allowlist. Defaults to `process.env`. */
+  /** Environment for the amount caps and return-URL allowlist. Defaults to `process.env`. Ignored when `config` is given. */
   env?: Record<string, string | undefined>;
+  /** Already-validated tool settings (parse once at boot with `parseConfig`, not per request). */
+  config?: McpConfig;
 }
 
 /**
@@ -346,7 +348,7 @@ export interface RemoteServerOptions {
  * amount caps, `confirm: true` and idempotency-key rules still apply, and a live payout still waits for a human.
  */
 export function createRemoteServer(options: RemoteServerOptions): McpServer {
-  const config = parseConfig(options.env ?? process.env);
+  const config = options.config ?? parseConfig(options.env ?? process.env);
   return buildServer({ client: options.client, who: options.who, config, guard: options.writeGuard, writesAllowed: true });
 }
 

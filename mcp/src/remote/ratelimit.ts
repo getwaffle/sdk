@@ -25,6 +25,14 @@ export class RateLimiter {
     return { ok: true };
   }
 
+  /** Whether `key` is already over its budget in the current window, without counting anything. */
+  blocked(key: string): { blocked: false } | { blocked: true; retryAfterSec: number } {
+    const t = this.now();
+    const b = this.buckets.get(key);
+    if (!b || t - b.windowStart >= this.windowMs || b.count < this.limit) return { blocked: false };
+    return { blocked: true, retryAfterSec: Math.max(1, Math.ceil((b.windowStart + this.windowMs - t) / 1000)) };
+  }
+
   get size(): number {
     return this.buckets.size;
   }

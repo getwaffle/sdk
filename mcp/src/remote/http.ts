@@ -2,6 +2,7 @@ import { createServer as createHttpServer, type IncomingMessage, type Server, ty
 import { Readable } from "node:stream";
 import { createMcpHandler, type McpHttpHandler } from "@modelcontextprotocol/server";
 import { createRemoteServer } from "../server.js";
+import { parseConfig, sanitizeText } from "../safety.js";
 import { TokenVerifier, bearerFrom, type Principal } from "./auth.js";
 import { buildProxyMatcher, clientIp } from "./clientip.js";
 import type { RemoteConfig } from "./config.js";
@@ -42,6 +43,9 @@ export function createRemoteApp(opts: RemoteAppOptions): RemoteApp {
   const log = opts.logger ?? makeLogger(redact);
   const isTrusted = buildProxyMatcher(config.trustedProxies);
   const now = opts.now ?? Date.now;
+  // Tool settings (amount caps, return-URL allowlist) are validated once, at boot: a bad value stops
+  // the process here instead of failing every request later.
+  const toolConfig = parseConfig(opts.toolEnv ?? process.env);
   const publicIsHttps = config.publicBase.startsWith("https:");
   const metadataUrl = `${config.publicBase}/.well-known/oauth-protected-resource`;
 
@@ -52,6 +56,8 @@ export function createRemoteApp(opts: RemoteAppOptions): RemoteApp {
     ttlMs: config.authCacheTtlMs,
     maxEntries: config.authCacheMax,
     upstreamTimeoutMs: config.upstreamTimeoutMs,
+    missesPerMinute: config.whoamiMissesPerMinute,
+    perMerchantPerMinute: config.whoamiPerMerchantPerMinute,
     now,
   });
   const ipLimiter = new RateLimiter(config.perIpPerMinute, 60_000, 50_000, now);
@@ -66,7 +72,7 @@ export function createRemoteApp(opts: RemoteAppOptions): RemoteApp {
         client: principal.client,
         who: principal.who,
         writeGuard: principal.guard,
-        ...(opts.toolEnv !== undefined ? { env: opts.toolEnv } : {}),
+        config: toolConfig,
       });
     },
     {
@@ -110,7 +116,7 @@ export function createRemoteApp(opts: RemoteAppOptions): RemoteApp {
     return Buffer.concat(chunks);
   }
 
-  async function handle(req: IncomingMessage, res: ServerResponse, ctl: AbortController): Promise<number> {
+  async function handle(req: IncomingMessage, res: ServerResponse, ctl: AbortController, lc: LogContext): Promise<number> {
     const method = req.method ?? "GET";
     let path: string;
     try {
@@ -120,6 +126,7 @@ export function createRemoteApp(opts: RemoteAppOptions): RemoteApp {
       return 400;
     }
     const ip = clientIp(req.socket.remoteAddress, req.headers["x-forwarded-for"], isTrusted);
+    lc.ip = ip;
 
     // Host and Origin checks (DNS rebinding). Server-side MCP clients send no Origin.
     const hostHeader = req.headers.host;
@@ -174,7 +181,13 @@ export function createRemoteApp(opts: RemoteAppOptions): RemoteApp {
       return 429;
     }
 
-    // Authentication happens before a single body byte is read.
+    // Authentication happens before a single body byte is read. An address that already failed too
+    // often is refused BEFORE any validation (and so before any upstream call).
+    const blockedNow = authFailLimiter.blocked(ip);
+    if (blockedNow.blocked) {
+      sendJson(res, 429, { error: "rate_limited" }, { "Retry-After": String(blockedNow.retryAfterSec) });
+      return 429;
+    }
     const token = bearerFrom(req.headers.authorization);
     if (token === undefined) {
       const f = authFailLimiter.hit(ip);
@@ -188,7 +201,8 @@ export function createRemoteApp(opts: RemoteAppOptions): RemoteApp {
     const v = await verifier.verify(token);
     if (!v.ok) {
       if (v.reason === "unavailable") {
-        sendJson(res, 503, { error: "temporarily_unavailable" }, { "Retry-After": "5" });
+        if (v.misconfigured) log.error("the Waffle API rejected the MCP service credential (WAFFLE_MCP_SERVICE_TOKEN is out of sync with the API)");
+        sendJson(res, 503, { error: "temporarily_unavailable" }, { "Retry-After": String(v.retryAfterSec ?? 5) });
         return 503;
       }
       const f = authFailLimiter.hit(ip);
@@ -201,6 +215,8 @@ export function createRemoteApp(opts: RemoteAppOptions): RemoteApp {
       return 401;
     }
     const principal = v.principal;
+    lc.merchant = principal.who.merchantId;
+    lc.client = sanitizeText(principal.clientName, 100);
     const tl = tokenLimiter.hit(principal.tokenHash);
     if (!tl.ok) {
       sendJson(res, 429, { error: "rate_limited" }, { "Retry-After": String(tl.retryAfterSec) });
@@ -225,7 +241,8 @@ export function createRemoteApp(opts: RemoteAppOptions): RemoteApp {
       if (val === undefined || lk === "authorization" || lk === "cookie" || lk === "x-waffle-mcp-service" || lk === "x-forwarded-for") continue;
       headers.set(k, Array.isArray(val) ? val.join(", ") : val);
     }
-    const webReq = new Request(`${config.publicBase}${req.url ?? "/mcp"}`, {
+    const parsed = new URL(req.url ?? "/mcp", "http://x");
+    const webReq = new Request(`${config.publicBase}${parsed.pathname}${parsed.search}`, {
       method,
       headers,
       ...(bodyBuf !== undefined && bodyBuf.length > 0 ? { body: new Uint8Array(bodyBuf) } : {}),
@@ -250,9 +267,14 @@ export function createRemoteApp(opts: RemoteAppOptions): RemoteApp {
     } else {
       const stream = Readable.fromWeb(webRes.body as import("node:stream/web").ReadableStream<Uint8Array>);
       stream.on("error", () => res.destroy());
-      res.on("close", () => stream.destroy());
-      stream.pipe(res);
-      await new Promise<void>((resolve) => res.on("close", resolve));
+      // The client may already be gone: a "close" listener added now would never fire.
+      if (res.closed) {
+        stream.destroy();
+      } else {
+        res.on("close", () => stream.destroy());
+        stream.pipe(res);
+        await new Promise<void>((resolve) => res.on("close", resolve));
+      }
     }
     return webRes.status;
   }
@@ -270,14 +292,15 @@ export function createRemoteApp(opts: RemoteAppOptions): RemoteApp {
       clearTimeout(timer);
       if (!res.writableFinished) ctl.abort();
     });
-    handle(req, res, ctl)
+    const lc: LogContext = {};
+    handle(req, res, ctl, lc)
       .then((status) => {
         // The orchestrator's health check fires every few seconds; do not drown the log in it.
         if (status === 200 && logPath(req.url) === "/healthz") return;
-        log.info("request", { method: req.method, path: logPath(req.url), status, ms: now() - started });
+        log.info("request", { method: req.method, path: logPath(req.url), status, ms: now() - started, ...lc });
       })
       .catch((err: unknown) => {
-        log.error("request failed", { method: req.method, path: logPath(req.url), error: err instanceof Error ? err.message.slice(0, 300) : "unknown" });
+        log.error("request failed", { method: req.method, path: logPath(req.url), ...lc, error: err instanceof Error ? err.message.slice(0, 300) : "unknown" });
         send(res, 500, JSON.stringify({ error: "internal_error" }));
         if (!res.writableEnded) res.end();
       });
@@ -301,6 +324,13 @@ export function createRemoteApp(opts: RemoteAppOptions): RemoteApp {
       await handler.close();
     },
   };
+}
+
+/** Who made the request, filled in as it is learned. Never holds a credential. */
+interface LogContext {
+  ip?: string;
+  merchant?: string;
+  client?: string;
 }
 
 /** Only known paths are logged verbatim, so a scanner cannot fill the log with arbitrary text. */

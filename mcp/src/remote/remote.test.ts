@@ -13,6 +13,8 @@ const TOK_FULL = "wf_oat_fullsandbox_aaaaaaaaaaaaaaaaaaaa";
 const TOK_READ = "wf_oat_readonlysandbox_bbbbbbbbbbbbbbbb";
 const TOK_LIVE = "wf_oat_fulllive_cccccccccccccccccccccc";
 const TOK_REVOKED = "wf_oat_revoked_dddddddddddddddddddddd";
+const TOK_FULL_SAMEGRANT = "wf_oat_fullsandbox_samegrant_aaaaaaaaa";
+const TOK_FULL_OTHERGRANT = "wf_oat_fullsandbox_othergrant_aaaaaaaa";
 const TOK_NOT_OAUTH = "wf_oat_acceptedasapikey_eeeeeeeeeeee";
 
 interface Seen {
@@ -27,7 +29,11 @@ const scopesAll = ["charges:read", "charges:write", "payouts:read", "payouts:wri
 function whoamiFor(token: string): { status: number; body: unknown } {
   switch (token) {
     case TOK_FULL:
-      return { status: 200, body: { merchant_id: "m_1", business_name: "Toko Test", mode: "sandbox", preset: "full", scopes: scopesAll, auth: "oauth", client_name: "Claude" } };
+      return { status: 200, body: { merchant_id: "m_1", business_name: "Toko Test", mode: "sandbox", preset: "full", scopes: scopesAll, auth: "oauth", client_name: "Claude", grant_id: "g_1" } };
+    case TOK_FULL_SAMEGRANT:
+      return { status: 200, body: { merchant_id: "m_1", business_name: "Toko Test", mode: "sandbox", preset: "full", scopes: scopesAll, auth: "oauth", client_name: "Claude", grant_id: "g_1" } };
+    case TOK_FULL_OTHERGRANT:
+      return { status: 200, body: { merchant_id: "m_1", business_name: "Toko Test", mode: "sandbox", preset: "full", scopes: scopesAll, auth: "oauth", client_name: "Claude", grant_id: "g_2" } };
     case TOK_READ:
       return { status: 200, body: { merchant_id: "m_2", business_name: "Toko Baca", mode: "sandbox", preset: "read_only", scopes: ["charges:read", "payouts:read", "balance:read"], auth: "oauth", client_name: "Claude" } };
     case TOK_LIVE:
@@ -44,12 +50,16 @@ describe("remote MCP service", () => {
   let apiPort = 0;
   let seen: Seen[] = [];
   let apiDown = false;
+  let serviceMismatch = false;
+  let revokeAll = false;
   let apps: RemoteApp[] = [];
   let logs: string[] = [];
 
   beforeEach(async () => {
     seen = [];
     apiDown = false;
+    serviceMismatch = false;
+    revokeAll = false;
     logs = [];
     api = createServer((req, res) => {
       const chunks: Buffer[] = [];
@@ -62,6 +72,8 @@ describe("remote MCP service", () => {
           res.end(JSON.stringify(body));
         };
         if (apiDown) return void res.destroy();
+        if (serviceMismatch) return send(401, { error: "the MCP service credential was not accepted", code: "mcp_service_unauthorized" });
+        if (revokeAll && req.url !== "/v1/whoami") return send(401, { error: "invalid api key" });
         const token = /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ""))?.[1] ?? "";
         if (req.headers["x-waffle-mcp-service"] !== SERVICE) return send(401, { error: "missing service credential" });
         if (req.url === "/v1/whoami") {
@@ -284,6 +296,96 @@ describe("remote MCP service", () => {
       t += 11_000;
       expect((await call()).status).toBe(401);
       expect(apiCallsFor("/v1/whoami")).toHaveLength(2);
+    });
+  });
+
+  describe("abuse resistance", () => {
+    const post = (url: string, tok: string): Promise<Response> =>
+      fetch(`${url}/mcp`, { method: "POST", headers: { ...MCP_HEADERS, Authorization: `Bearer ${tok}` }, body: initBody });
+
+    it("refuses an address that already failed too often BEFORE validating anything upstream", async () => {
+      const { url } = await start({ MCP_RATE_AUTH_FAIL_PER_IP_PER_MIN: "2" });
+      expect((await post(url, "wf_oat_unknown_1_aaaaaaaaaaaaaaaaaaaaaa")).status).toBe(401);
+      expect((await post(url, "wf_oat_unknown_2_aaaaaaaaaaaaaaaaaaaaaa")).status).toBe(401);
+      const before = apiCallsFor("/v1/whoami").length;
+      const blocked = await post(url, "wf_oat_unknown_3_aaaaaaaaaaaaaaaaaaaaaa");
+      expect(blocked.status).toBe(429);
+      expect(blocked.headers.get("retry-after")).not.toBeNull();
+      // Even a perfectly good token from that address is refused without an upstream call.
+      expect((await post(url, TOK_FULL)).status).toBe(429);
+      expect(apiCallsFor("/v1/whoami")).toHaveLength(before);
+    });
+
+    it("caps the service-wide number of upstream validations (503 + Retry-After, nothing sent upstream)", async () => {
+      const { url } = await start({ MCP_WHOAMI_MISSES_PER_MIN: "2" });
+      expect((await post(url, TOK_FULL)).status).toBe(200);
+      expect((await post(url, TOK_READ)).status).toBe(200);
+      const over = await post(url, TOK_LIVE);
+      expect(over.status).toBe(503);
+      expect(Number(over.headers.get("retry-after"))).toBeGreaterThan(0);
+      expect(apiCallsFor("/v1/whoami")).toHaveLength(2);
+      // A token already in the cache keeps working while the cap is exhausted.
+      expect((await post(url, TOK_FULL)).status).toBe(200);
+    });
+
+    it("caps fresh validations per merchant", async () => {
+      const { url } = await start({ MCP_WHOAMI_PER_MERCHANT_PER_MIN: "2" });
+      expect((await post(url, TOK_FULL)).status).toBe(200);
+      expect((await post(url, TOK_FULL_SAMEGRANT)).status).toBe(200);
+      expect((await post(url, TOK_FULL_OTHERGRANT)).status).toBe(503);
+      expect((await post(url, TOK_READ)).status).toBe(200); // another merchant is unaffected
+    });
+
+    it("a rejected service credential is a 503, never cached as invalid_token", async () => {
+      const { url } = await start();
+      serviceMismatch = true;
+      const bad = await post(url, TOK_FULL);
+      expect(bad.status).toBe(503);
+      expect(bad.headers.get("www-authenticate")).toBeNull();
+      expect(logs.join("\n")).toContain("MCP service credential");
+      serviceMismatch = false;
+      expect((await post(url, TOK_FULL)).status).toBe(200);
+    });
+
+    it("keys spend caps on the grant, not on the client name", async () => {
+      const { app } = await start();
+      const ok = async (t: string) => {
+        const r = await app.verifier.verify(t);
+        if (!r.ok) throw new Error("verify failed");
+        return r.principal;
+      };
+      const a = await ok(TOK_FULL);
+      const sameGrant = await ok(TOK_FULL_SAMEGRANT);
+      const otherGrant = await ok(TOK_FULL_OTHERGRANT);
+      expect(a.grantId).toBe("g_1");
+      expect(sameGrant.guard).toBe(a.guard);
+      expect(otherGrant.guard).not.toBe(a.guard); // same merchant, same client name, other grant
+    });
+
+    it("drops a cached token once the API answers 401 to a call made with it", async () => {
+      const { url, app } = await start();
+      const client = await connect(url, TOK_FULL);
+      expect(app.verifier.cacheSize).toBe(1);
+      revokeAll = true;
+      const out = await client.callTool({ name: "waffle_get_balance", arguments: {} });
+      expect(out.isError).toBe(true);
+      await client.close();
+      expect(app.verifier.cacheSize).toBe(0);
+    });
+
+    it("keeps the query string and validates tool settings once, at boot", async () => {
+      const { url, config } = await start();
+      const res = await fetch(`${url}/mcp?x=1`, { method: "POST", headers: { ...MCP_HEADERS, Authorization: `Bearer ${TOK_FULL}` }, body: initBody });
+      expect(res.status).toBe(200);
+      expect(() => createRemoteApp({ config, toolEnv: { WAFFLE_MCP_MAX_AMOUNT: "not-a-number" } })).toThrow(/WAFFLE_MCP_MAX_AMOUNT/);
+    });
+
+    it("logs the merchant, client name and client address of a request, never a credential", async () => {
+      const { url } = await start();
+      await post(url, TOK_FULL);
+      const line = logs.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l["path"] === "/mcp" && l["status"] === 200);
+      expect(line).toMatchObject({ merchant: "m_1", client: "Claude", ip: "127.0.0.1" });
+      expect(logs.join("\n")).not.toContain(TOK_FULL);
     });
   });
 
@@ -537,6 +639,13 @@ describe("client IP and proxy trust", () => {
   it("handles IPv4-mapped IPv6 peers", () => {
     expect(clientIp("::ffff:10.0.0.5", "198.51.100.7", trusted)).toBe("198.51.100.7");
     expect(clientIp("::ffff:203.0.113.9", "198.51.100.7", trusted)).toBe("203.0.113.9");
+  });
+  it("behind Cloudflare and traefik the chain is spoof, client, cf-edge: the client wins", () => {
+    const withCf = buildProxyMatcher(["172.31.251.0/24", "173.245.48.0/20", "104.16.0.0/13", "2606:4700::/32"]);
+    expect(clientIp("172.31.251.2", "6.6.6.6, 198.51.100.7, 104.16.5.9", withCf)).toBe("198.51.100.7");
+    expect(clientIp("172.31.251.2", "6.6.6.6, 2001:db8::7, 2606:4700::1", withCf)).toBe("2001:db8::7");
+    // Without the Cloudflare ranges the edge address would be mistaken for the client.
+    expect(clientIp("172.31.251.2", "6.6.6.6, 198.51.100.7, 104.16.5.9", buildProxyMatcher(["172.31.251.0/24"]))).toBe("104.16.5.9");
   });
   it("trusts nothing when no proxies are configured", () => {
     expect(clientIp("10.0.0.5", "198.51.100.7", buildProxyMatcher([]))).toBe("10.0.0.5");

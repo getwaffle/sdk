@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { WaffleClient, type Scope, type WhoAmI } from "@getwaffle/sdk";
 import { WriteGuard } from "../safety.js";
+import { RateLimiter } from "./ratelimit.js";
 
 /** Only OAuth access tokens are accepted. An API key must never be usable through this service. */
 export const OAUTH_TOKEN_RE = /^wf_oat_[\x21-\x7e]{8,512}$/;
@@ -22,6 +23,8 @@ export interface Principal {
   tokenHash: string;
   who: WhoAmI;
   clientName: string;
+  /** Opaque id of the OAuth grant behind the token (from whoami), or "" from an API that predates it. */
+  grantId: string;
   client: WaffleClient;
   guard: WriteGuard;
 }
@@ -29,7 +32,10 @@ export interface Principal {
 export type VerifyResult =
   | { ok: true; principal: Principal }
   | { ok: false; reason: "malformed" | "invalid" }
-  | { ok: false; reason: "unavailable" };
+  | { ok: false; reason: "unavailable"; retryAfterSec?: number; misconfigured?: boolean };
+
+/** The stable code the API puts on a 401 whose X-Waffle-MCP-Service header was present but wrong. */
+export const MCP_SERVICE_UNAUTHORIZED = "mcp_service_unauthorized";
 
 export interface VerifierOptions {
   apiBase: string;
@@ -40,6 +46,10 @@ export interface VerifierOptions {
   negativeTtlMs?: number;
   maxEntries: number;
   upstreamTimeoutMs: number;
+  /** Cache misses (upstream whoami calls) allowed per minute for the whole service. */
+  missesPerMinute?: number;
+  /** Fresh validations allowed per minute for one merchant. */
+  perMerchantPerMinute?: number;
   now?: () => number;
 }
 
@@ -65,11 +75,15 @@ export class TokenVerifier {
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => number;
   private readonly apiOrigin: string;
+  private readonly missLimiter: RateLimiter;
+  private readonly merchantLimiter: RateLimiter;
 
   constructor(private readonly o: VerifierOptions) {
     this.fetchImpl = o.fetch ?? fetch;
     this.now = o.now ?? Date.now;
     this.apiOrigin = new URL(o.apiBase).origin;
+    this.missLimiter = new RateLimiter(o.missesPerMinute ?? 300, 60_000, 4, this.now);
+    this.merchantLimiter = new RateLimiter(o.perMerchantPerMinute ?? 60, 60_000, 50_000, this.now);
   }
 
   /** Test/ops visibility only. */
@@ -91,6 +105,10 @@ export class TokenVerifier {
     if (hit) this.cache.delete(key);
     const pending = this.inflight.get(key);
     if (pending) return pending;
+    // A cache miss costs an upstream call: cap them for the whole service so a flood of well-formed
+    // but unknown tokens cannot turn this service into a load generator against the API.
+    const miss = this.missLimiter.hit("all");
+    if (!miss.ok) return { ok: false, reason: "unavailable", retryAfterSec: miss.retryAfterSec };
     const p = this.check(token, key).finally(() => this.inflight.delete(key));
     this.inflight.set(key, p);
     return p;
@@ -114,7 +132,9 @@ export class TokenVerifier {
       return { ok: false, reason: "unavailable" };
     }
     if (res.status === 401 || res.status === 403) {
-      void res.body?.cancel().catch(() => {});
+      // A wrong service credential is OUR configuration fault, not this user's token: never cache it
+      // as invalid_token, answer 503 so the client keeps its grant.
+      if (await hasErrorCode(res, MCP_SERVICE_UNAUTHORIZED)) return { ok: false, reason: "unavailable", misconfigured: true };
       return this.remember(key, { ok: false, reason: "invalid" }, this.o.negativeTtlMs ?? Math.min(10_000, this.o.ttlMs));
     }
     if (res.status !== 200) {
@@ -132,18 +152,23 @@ export class TokenVerifier {
     // to accept) is refused even if its prefix was forged.
     if (!who) return this.remember(key, { ok: false, reason: "invalid" }, this.o.negativeTtlMs ?? Math.min(10_000, this.o.ttlMs));
 
+    const m = this.merchantLimiter.hit(who.who.merchantId);
+    if (!m.ok) return { ok: false, reason: "unavailable", retryAfterSec: m.retryAfterSec };
+
     const client = new WaffleClient({
       apiKey: token,
       baseUrl: this.o.apiBase,
-      fetch: this.guardedFetch(),
+      fetch: this.guardedFetch(key),
       timeoutMs: this.o.upstreamTimeoutMs,
     });
     const principal: Principal = {
       tokenHash: key,
       who: who.who,
       clientName: who.clientName,
+      grantId: who.grantId,
       client,
-      guard: this.guardFor(`${who.who.merchantId}:${who.who.mode}:${who.clientName}`),
+      // Spend caps and idempotency memory follow the grant (across its tokens), never a display name.
+      guard: this.guardFor(`${who.who.merchantId}:${who.who.mode}:${who.grantId !== "" ? `grant:${who.grantId}` : `client:${who.clientName}`}`),
     };
     return this.remember(key, { ok: true, principal }, this.o.ttlMs);
   }
@@ -179,7 +204,7 @@ export class TokenVerifier {
   }
 
   /** A fetch that can only talk to the configured API origin and always carries the service credential. */
-  private guardedFetch(): typeof fetch {
+  private guardedFetch(tokenHash: string): typeof fetch {
     const origin = this.apiOrigin;
     const serviceToken = this.o.serviceToken;
     const impl = this.fetchImpl;
@@ -188,7 +213,11 @@ export class TokenVerifier {
       if (new URL(url).origin !== origin) throw new Error("waffle-mcp-http: refusing a request to an unexpected origin");
       const headers = new Headers(init?.headers);
       headers.set(SERVICE_HEADER, serviceToken);
-      return impl(input, { ...init, headers, redirect: "error" });
+      return impl(input, { ...init, headers, redirect: "error" }).then((res) => {
+        // The API no longer accepts this token (revoked, expired): stop serving it from the cache.
+        if (res.status === 401) this.forget(tokenHash);
+        return res;
+      });
     }) as typeof fetch;
   }
 }
@@ -222,7 +251,17 @@ async function readCapped(res: Response, limit: number): Promise<Uint8Array> {
   return out;
 }
 
-function parseWhoami(body: unknown): { who: WhoAmI; clientName: string } | undefined {
+/** Whether an error response body is `{"code": <code>}`. Reads at most 4 KiB and never throws. */
+async function hasErrorCode(res: Response, code: string): Promise<boolean> {
+  try {
+    const text = new TextDecoder().decode(await readCapped(res, 4096));
+    return (JSON.parse(text) as { code?: unknown }).code === code;
+  } catch {
+    return false;
+  }
+}
+
+function parseWhoami(body: unknown): { who: WhoAmI; clientName: string; grantId: string } | undefined {
   if (!body || typeof body !== "object") return undefined;
   const b = body as Record<string, unknown>;
   if (b["auth"] !== "oauth") return undefined;
@@ -242,5 +281,6 @@ function parseWhoami(body: unknown): { who: WhoAmI; clientName: string } | undef
       scopes: known,
     },
     clientName: typeof b["client_name"] === "string" ? b["client_name"].slice(0, 100) : "",
+    grantId: typeof b["grant_id"] === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(b["grant_id"]) ? b["grant_id"] : "",
   };
 }

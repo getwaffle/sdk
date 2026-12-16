@@ -28,6 +28,10 @@ export interface RemoteConfig {
   /** Cache lifetime of a successful token validation in ms (hard maximum 60s). */
   authCacheTtlMs: number;
   authCacheMax: number;
+  /** Cache misses (calls to the API's whoami) the whole service may make per minute. */
+  whoamiMissesPerMinute: number;
+  /** Fresh token validations one merchant may cause per minute. */
+  whoamiPerMerchantPerMinute: number;
   perTokenPerMinute: number;
   perIpPerMinute: number;
   authFailPerIpPerMinute: number;
@@ -94,6 +98,8 @@ export function parseRemoteConfig(env: Env): RemoteConfig {
     upstreamTimeoutMs: int(env, "MCP_UPSTREAM_TIMEOUT_MS", 15_000, 500, 120_000),
     authCacheTtlMs,
     authCacheMax: int(env, "MCP_AUTH_CACHE_MAX", 2000, 1, 100_000),
+    whoamiMissesPerMinute: int(env, "MCP_WHOAMI_MISSES_PER_MIN", 300, 1, 1_000_000),
+    whoamiPerMerchantPerMinute: int(env, "MCP_WHOAMI_PER_MERCHANT_PER_MIN", 60, 1, 1_000_000),
     perTokenPerMinute: int(env, "MCP_RATE_PER_TOKEN_PER_MIN", 120, 1, 100_000),
     perIpPerMinute: int(env, "MCP_RATE_PER_IP_PER_MIN", 600, 1, 1_000_000),
     authFailPerIpPerMinute: int(env, "MCP_RATE_AUTH_FAIL_PER_IP_PER_MIN", 30, 1, 100_000),
