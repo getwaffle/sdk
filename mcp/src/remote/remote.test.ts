@@ -424,6 +424,9 @@ describe("remote MCP service", () => {
       expect(roTools).not.toContain("waffle_create_charge");
       expect(roTools).not.toContain("waffle_create_payout");
       expect(roTools).not.toContain("waffle_create_invoice");
+      expect(roTools).toContain("waffle_list_payment_links");
+      expect(roTools).toContain("waffle_get_payment_link");
+      for (const n of ["create", "update", "deactivate", "activate"]) expect(roTools).not.toContain(`waffle_${n}_payment_link`);
 
       const full = await connect(url, TOK_FULL);
       const fullTools = (await full.listTools()).tools.map((t) => t.name);
@@ -431,6 +434,7 @@ describe("remote MCP service", () => {
       expect(fullTools).toContain("waffle_create_charge");
       expect(fullTools).toContain("waffle_create_payout");
       expect(fullTools).toContain("waffle_create_invoice");
+      for (const n of ["create", "update", "deactivate", "activate"]) expect(fullTools).toContain(`waffle_${n}_payment_link`);
       expect(fullTools).toContain("waffle_redeliver_event");
     });
 

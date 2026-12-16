@@ -27,6 +27,7 @@ import {
   modeSchema,
   num,
   refusalResult,
+  rfc3339Schema,
   wrap,
 } from "./shared.js";
 
@@ -52,11 +53,6 @@ const intervalUnitSchema = z.enum(["day", "week", "month"]);
 const templateSchema = z.enum(["klasik", "modern", "minimal", "struk", "elegan"]);
 const deliveryStatusSchema = z.enum(["pending", "delivered", "dead"]);
 
-const rfc3339Schema = z
-  .string()
-  .max(40)
-  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/, "must be an RFC 3339 timestamp, e.g. 2026-12-31T00:00:00+07:00")
-  .refine((v) => !Number.isNaN(Date.parse(v)), "not a valid timestamp");
 const ymdSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, "must be YYYY-MM-DD")

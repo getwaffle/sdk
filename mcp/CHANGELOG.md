@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+- Payment link tools. Read (`charges:read`): `waffle_list_payment_links`, `waffle_get_payment_link`. Write (`charges:write`): `waffle_create_payment_link`, `waffle_update_payment_link`, `waffle_deactivate_payment_link`, `waffle_activate_payment_link`. A payment link is a reusable public payment page; each result carries its public URL.
+  - Write tools need `confirm: true`, and are registered only when the write gates allow it (`WAFFLE_MCP_ENABLE_WRITES=1`, plus `WAFFLE_MCP_ALLOW_LIVE=1` for a live key) or, remotely, by the grant's scope alone. A read-only key or grant sees only the two read tools.
+  - `waffle_create_payment_link` requires an `idempotencyKey`. The per-call and per-session amount caps apply to `amount` of a fixed link and to `maxAmount` of an open one; `waffle_update_payment_link` applies the per-call cap to `amount`, `minAmount` and `maxAmount`.
+  - The mode (sandbox or live) comes from the API key or OAuth grant, never from an argument; the tool descriptions say so.
+
+### Security
+- `waffle_update_payment_link` counts an increase of `amount`/`maxAmount` over the highest value set for that link in the session against `WAFFLE_MCP_SESSION_MAX_AMOUNT` (seeded from a GET for links created elsewhere); lowering is free. It also refuses `minAmount` above `maxAmount`.
+- `waffle_activate_payment_link` reads the link first and refuses one whose `amount` or `maxAmount` exceeds `WAFFLE_MCP_MAX_AMOUNT`.
+- The update description states that `null` on `expiresAt`/`maxPayments` removes the limit.
+- Ids made only of dots (`.`, `..`) are rejected by every tool's id argument; they would have collapsed in the request URL.
+
+### Changed
+- Requires `@getwaffle/sdk` 0.4.0 or later (payment links).
+
 ## 0.3.1
 
 ### Changed
