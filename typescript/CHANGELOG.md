@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+### Added
+- `Payout.confirmation` and the `awaiting_confirmation` payout status: a live payout requested with an OAuth agent token waits for the account owner or an admin to confirm it in the dashboard (`PayoutConfirmation`: `required`, `expiresAt`, `url`, `message`). API-key payouts are unchanged and never carry it.
+
 ## 0.3.0
 
 ### Added

@@ -216,9 +216,10 @@ interface RawPayoutResponse {
   id: string;
   bank_account_id: string;
   mode: "live" | "sandbox";
-  status: "pending" | "held" | "processing" | "completed" | "failed";
+  status: "pending" | "held" | "processing" | "completed" | "failed" | "awaiting_confirmation";
   amount: number;
   currency: string;
+  confirmation?: { required?: boolean; expires_at?: string; url?: string; message?: string };
   bank_code?: string;
   account_number?: string;
   account_holder_name?: string;
@@ -316,6 +317,16 @@ function mapPayout(raw: RawPayoutResponse): Payout {
     ...(raw.created_at !== undefined ? { createdAt: raw.created_at } : {}),
     ...(raw.completed_at !== undefined ? { completedAt: raw.completed_at } : {}),
     ...(raw.failure_reason !== undefined ? { failureReason: raw.failure_reason } : {}),
+    ...(raw.confirmation !== undefined && raw.confirmation !== null
+      ? {
+          confirmation: {
+            required: raw.confirmation.required === true,
+            ...(typeof raw.confirmation.expires_at === "string" ? { expiresAt: raw.confirmation.expires_at } : {}),
+            ...(typeof raw.confirmation.url === "string" ? { url: raw.confirmation.url } : {}),
+            message: typeof raw.confirmation.message === "string" ? raw.confirmation.message : "",
+          },
+        }
+      : {}),
   };
 }
 

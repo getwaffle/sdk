@@ -32,6 +32,7 @@ export type {
   ListPayoutsResponse,
   Mode,
   Payout,
+  PayoutConfirmation,
   PayoutStatus,
   Preset,
   Scope,

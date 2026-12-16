@@ -16,6 +16,7 @@ import {
 } from "@getwaffle/sdk";
 import * as z from "zod/v4";
 import { formatMoney } from "./format.js";
+import { VERSION } from "./version.js";
 import { registerBillingTools } from "./billing-tools.js";
 import {
   amountSchema,
@@ -60,7 +61,7 @@ export interface WaffleMcpServerOptions {
 
 const channelSchema = z.enum(["qris", "virtual_account"]);
 const chargeStatusSchema = z.enum(["pending", "paid", "failed", "expired"]);
-const payoutStatusSchema = z.enum(["pending", "held", "processing", "completed", "failed"]);
+const payoutStatusSchema = z.enum(["pending", "held", "processing", "completed", "failed", "awaiting_confirmation"]);
 const scopeSchema = z.enum(["charges:read", "charges:write", "payouts:read", "payouts:write", "balance:read", "events:read", "events:write"]);
 const presetSchema = z.enum(["read_only", "accept_payments", "full", "custom"]);
 const feeBearerSchema = z.enum(["merchant", "customer"]);
@@ -125,6 +126,9 @@ const payoutOutputSchema = z.object({
   createdAt: z.string().optional(),
   completedAt: z.string().optional(),
   failureReason: z.string().optional(),
+  confirmation: z
+    .object({ required: z.boolean(), expiresAt: z.string().optional(), url: z.string().optional(), message: z.string() })
+    .optional(),
 });
 
 const whoamiOutputSchema = z.object({
@@ -212,6 +216,16 @@ function shapePayout(p: Payout) {
     ...(p.createdAt ? { createdAt: sanitizeText(p.createdAt, 64) } : {}),
     ...(p.completedAt ? { completedAt: sanitizeText(p.completedAt, 64) } : {}),
     ...(p.failureReason ? { failureReason: sanitizeText(p.failureReason) } : {}),
+    ...(p.confirmation
+      ? {
+          confirmation: {
+            required: p.confirmation.required === true,
+            ...(p.confirmation.expiresAt ? { expiresAt: sanitizeText(p.confirmation.expiresAt, 64) } : {}),
+            ...(safeHttpsUrl(p.confirmation.url) !== undefined ? { url: safeHttpsUrl(p.confirmation.url) as string } : {}),
+            message: sanitizeText(p.confirmation.message, MAX_ERROR_TEXT),
+          },
+        }
+      : {}),
   };
 }
 type ShapedPayout = ReturnType<typeof shapePayout>;
@@ -263,6 +277,15 @@ function payoutSummaryLines(payout: ShapedPayout): string[] {
   if (payout.bankCode && payout.accountNumber) lines.push(`To: ${payout.bankCode} ${payout.accountNumber} (${payout.accountHolderName ?? "unknown holder"})`);
   if (payout.completedAt) lines.push(`Completed at: ${payout.completedAt}`);
   if (payout.failureReason) lines.push(`Failure reason: ${payout.failureReason}`);
+  if (payout.status === "awaiting_confirmation" || payout.confirmation) {
+    const c = payout.confirmation;
+    lines.push(
+      "NOT SENT YET: this payout is waiting for a human. You cannot confirm it. Tell the user to open the Waffle dashboard and confirm it" +
+        `${c?.expiresAt ? ` before ${c.expiresAt}` : " within 15 minutes"}; otherwise it is cancelled and the balance returned.`,
+    );
+    if (c?.url) lines.push(`Confirm here (the user opens this, not you): ${c.url}`);
+    if (c?.message) lines.push(`Waffle says: ${c.message}`);
+  }
   return lines;
 }
 
@@ -301,10 +324,44 @@ export async function createServer(options: WaffleMcpServerOptions): Promise<Mcp
     throw new Error(`waffle-mcp: whoami() failed at startup — refusing to start with an unverified key: ${reason}`);
   }
 
+  return buildServer({ client, who, config, guard, writesAllowed: config.enableWrites && (who.mode !== "live" || config.allowLive) });
+}
+
+/** Options for {@link createRemoteServer}. */
+export interface RemoteServerOptions {
+  /** A client already authenticated with the caller's OAuth access token. */
+  client: WaffleClient;
+  /** The caller's identity, already verified by the remote transport via `GET /v1/whoami`. */
+  who: WhoAmI;
+  /** Spend/idempotency state for this caller (one per token, held by the transport). */
+  writeGuard: WriteGuard;
+  /** Environment for the amount caps and return-URL allowlist. Defaults to `process.env`. */
+  env?: Record<string, string | undefined>;
+}
+
+/**
+ * Builds the same tool surface as {@link createServer} for one remote (OAuth) caller. The grant's mode and
+ * preset already decided what the token can do on the API, so writes are offered by scope alone (no
+ * `WAFFLE_MCP_ENABLE_WRITES`) and live mode needs no `WAFFLE_MCP_ALLOW_LIVE`. The per-call and per-token
+ * amount caps, `confirm: true` and idempotency-key rules still apply, and a live payout still waits for a human.
+ */
+export function createRemoteServer(options: RemoteServerOptions): McpServer {
+  const config = parseConfig(options.env ?? process.env);
+  return buildServer({ client: options.client, who: options.who, config, guard: options.writeGuard, writesAllowed: true });
+}
+
+interface BuildContext {
+  client: WaffleClient;
+  who: WhoAmI;
+  config: McpConfig;
+  guard: WriteGuard;
+  writesAllowed: boolean;
+}
+
+function buildServer({ client, who, config, guard, writesAllowed }: BuildContext): McpServer {
   const scopes = new Set<Scope>(who.scopes);
   const mode = who.mode;
   const moneyNote = mode === "live" ? "Moves real money." : "Sandbox mode — never moves real money.";
-  const writesAllowed = config.enableWrites && (mode !== "live" || config.allowLive);
   const returnUrlSchema = z
     .string()
     .max(2048)
@@ -316,7 +373,7 @@ export async function createServer(options: WaffleMcpServerOptions): Promise<Mcp
     "idempotencyKey is REQUIRED and is passed to Waffle unchanged: generate one unique key per intended operation. On ANY error, timeout or uncertainty about the outcome, retry with the SAME idempotencyKey and identical arguments (check with the matching get/list tool if unsure). NEVER invent a new key for the same intended operation — that would create a duplicate. Reusing a key with different arguments is rejected.";
   const limitNote = `Per-call limit ${config.maxAmount} minor units; per-session cumulative limit ${config.sessionMaxAmount}.`;
 
-  const server = new McpServer({ name: "waffle", version: "0.2.0" });
+  const server = new McpServer({ name: "waffle", version: VERSION });
 
   // Always available — no scope required.
 
@@ -677,7 +734,7 @@ export async function createServer(options: WaffleMcpServerOptions): Promise<Mcp
       {
         title: "Withdraw to bank account",
         description:
-          `Withdraw funds for the given amount and currency from the merchant's balance to their registered bank account, against a ${mode.toUpperCase()} Waffle account. ${moneyNote} ${limitNote} ${retryRule} Fails with a 422 "insufficient available balance" error if amount exceeds waffle_get_balance's withdrawable amount. confirm: true is advisory and must only be set after the user asked for this exact withdrawal.`,
+          `Withdraw funds for the given amount and currency from the merchant's balance to their registered bank account, against a ${mode.toUpperCase()} Waffle account. ${moneyNote} ${limitNote} ${retryRule} Fails with a 422 "insufficient available balance" error if amount exceeds waffle_get_balance's withdrawable amount. confirm: true is advisory and must only be set after the user asked for this exact withdrawal. If the result status is awaiting_confirmation the payout is NOT sent: a human must confirm it in the Waffle dashboard (you cannot) and you must tell the user so.`,
         inputSchema: z.object({
           idempotencyKey: idempotencyKeySchema,
           bankAccountId: idSchema.describe("id from waffle_get_bank_account"),

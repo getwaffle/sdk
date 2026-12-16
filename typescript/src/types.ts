@@ -16,7 +16,9 @@ export type PayoutStatus =
   | "held"
   | "processing"
   | "completed"
-  | "failed";
+  | "failed"
+  /** A live payout requested with an OAuth agent token, waiting for a human to confirm it in the dashboard. */
+  | "awaiting_confirmation";
 
 export type Mode = "live" | "sandbox";
 
@@ -235,6 +237,22 @@ export interface Payout {
   completedAt?: string;
   /** Omitted by the server when empty. */
   failureReason?: string;
+  /**
+   * Present only on a payout in status `awaiting_confirmation` (a live payout requested with an OAuth
+   * agent token): the payout is not sent until the account owner or an admin confirms it in the
+   * dashboard. The caller cannot confirm it.
+   */
+  confirmation?: PayoutConfirmation;
+}
+
+/** Why an OAuth-agent payout is not moving yet and what happens next. */
+export interface PayoutConfirmation {
+  required: boolean;
+  /** RFC3339; unconfirmed payouts are cancelled and the balance returned at this time. */
+  expiresAt?: string;
+  /** Dashboard page where the owner or an admin confirms. */
+  url?: string;
+  message: string;
 }
 
 /** Query params for `GET /v1/payouts`. */

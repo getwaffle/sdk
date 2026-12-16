@@ -195,6 +195,41 @@ to retry (with the same `idempotencyKey` for write tools), ask for different arg
 as text instead of a thrown exception, since a tool handler's only error
 channel is its result content.
 
+## Remote MCP
+
+`waffle-mcp-http` serves the same tools over MCP Streamable HTTP (stateless, `POST /mcp`) for hosted agents such as Claude, ChatGPT and Cursor. It is an OAuth 2.1 resource server: a merchant connects an agent by signing in to Waffle and choosing a mode and a preset on the consent screen, with no API key to copy. The authorization server is the Waffle merchant API itself (`docs/OAUTH.md` in the platform repository). Waffle runs this service at `https://mcp.getwaffle.id/mcp`; you only need to run it yourself to develop against it.
+
+How a request is handled:
+
+1. `Authorization: Bearer wf_oat_...` is required. Anything else, and every API key (`wf_live_`, `wf_sandbox_`), is answered `401` with `WWW-Authenticate: Bearer resource_metadata="<base>/.well-known/oauth-protected-resource"` (plus `error="invalid_token"` when a token was sent) and is never forwarded, so the service cannot be used to launder a stolen API key through its egress address.
+2. The token is checked with `GET /v1/whoami` on the Waffle API, sent together with the service credential header `X-Waffle-MCP-Service`. The answer (mode, preset, scopes) is cached for at most 60 seconds, keyed by the SHA-256 of the token. The tools offered are gated by those scopes exactly as in stdio mode. Revocation is enforced by the API on every call.
+3. Tool calls use `@getwaffle/sdk` with the caller's token. Write tools are available by scope (no `WAFFLE_MCP_ENABLE_WRITES`) and a live grant needs no `WAFFLE_MCP_ALLOW_LIVE`; the per-call and per-grant amount caps, `confirm: true` and idempotency keys still apply.
+4. A live payout requested through an OAuth token is not sent: the API answers `awaiting_confirmation` with a `confirmation` object, and the tool result tells the agent to ask the human to confirm it in the dashboard (the agent cannot).
+
+Endpoints: `POST|GET|DELETE /mcp`, `GET /.well-known/oauth-protected-resource` (and `/mcp`), `GET /healthz`. `/oauth/*` and `/.well-known/oauth-authorization-server` belong to the Waffle API and are routed there by the reverse proxy.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WAFFLE_MCP_SERVICE_TOKEN` | required | Shared secret sent as `X-Waffle-MCP-Service`, at least 32 printable ASCII characters (`openssl rand -hex 32`). The process refuses to start without it. Never logged. |
+| `WAFFLE_API_BASE` | `https://api.getwaffle.id` | Merchant API origin. https only (http for localhost). |
+| `MCP_PUBLIC_BASE_URL` | `https://mcp.getwaffle.id` | Public origin = OAuth issuer; the resource is `<this>/mcp`. Also the only allowed `Host`. |
+| `MCP_TRUSTED_PROXY_CIDRS` | none | Proxies (CIDRs or IPs) whose `X-Forwarded-For` is trusted, read from the right. With none set, the TCP peer is the client. |
+| `PORT`, `HOST` | `8787`, `0.0.0.0` | Listen address. |
+| `MCP_ALLOWED_HOSTS`, `MCP_ALLOWED_ORIGINS` | none | Extra `Host` values and browser `Origin` values to accept. Server-side MCP clients send no `Origin`; a foreign one gets `403`. No CORS headers are ever sent. |
+| `MCP_SCOPES_SUPPORTED` | all seven scopes | `scopes_supported` in the metadata document. |
+| `MCP_MAX_BODY_BYTES` | `1048576` | Request body limit (`413`). |
+| `MCP_REQUEST_TIMEOUT_MS`, `MCP_UPSTREAM_TIMEOUT_MS` | `60000`, `15000` | Whole-request and per-API-call deadlines. |
+| `MCP_RATE_PER_TOKEN_PER_MIN`, `MCP_RATE_PER_IP_PER_MIN`, `MCP_RATE_AUTH_FAIL_PER_IP_PER_MIN` | `120`, `600`, `30` | In-memory fixed-window limits (`429` with `Retry-After`). |
+| `MCP_AUTH_CACHE_TTL_MS`, `MCP_AUTH_CACHE_MAX` | `60000` (max), `2000` | Token validation cache. |
+| `WAFFLE_MCP_MAX_AMOUNT`, `WAFFLE_MCP_SESSION_MAX_AMOUNT`, `WAFFLE_MCP_RETURN_URL_ALLOWLIST` | as stdio | Tool limits, applied per grant holder in memory. |
+
+```sh
+WAFFLE_MCP_SERVICE_TOKEN=$(openssl rand -hex 32) WAFFLE_API_BASE=http://localhost:8080 \
+  MCP_PUBLIC_BASE_URL=http://localhost:8787 npx -p @getwaffle/mcp waffle-mcp-http
+```
+
+The service keeps no database and no session state; run as many replicas as needed (rate limits and spend caps are per process).
+
 ## Use as a library
 
 `createServer` is also exported for embedding this tool set into a

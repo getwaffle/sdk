@@ -294,6 +294,33 @@ describe("WaffleClient", () => {
     });
   });
 
+  it("maps the confirmation notice of an awaiting_confirmation payout", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(201, {
+        id: "payout-2",
+        bank_account_id: "bank-1",
+        mode: "live",
+        status: "awaiting_confirmation",
+        amount: 40000,
+        currency: "IDR",
+        confirmation: {
+          required: true,
+          expires_at: "2026-12-16T10:15:00Z",
+          url: "https://getwaffle.id/funds/payouts/payout-2/confirm",
+          message: "Needs confirmation in the dashboard.",
+        },
+      }),
+    );
+    const payout = await client.createPayout({ bankAccountId: "bank-1", amount: 40000, currency: "IDR" }, "idem-key-4");
+    expect(payout.status).toBe("awaiting_confirmation");
+    expect(payout.confirmation).toEqual({
+      required: true,
+      expiresAt: "2026-12-16T10:15:00Z",
+      url: "https://getwaffle.id/funds/payouts/payout-2/confirm",
+      message: "Needs confirmation in the dashboard.",
+    });
+  });
+
   it("sends a correctly shaped createPayout request with no provider field", async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse(201, {

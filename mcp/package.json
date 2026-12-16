@@ -1,10 +1,11 @@
 {
   "name": "@getwaffle/mcp",
-  "version": "0.2.0",
-  "description": "MCP server exposing the Waffle merchant API as tools for AI coding agents (Claude Code, Cursor, VS Code Copilot, ...)",
+  "version": "0.3.0",
+  "description": "MCP server exposing the Waffle merchant API as tools for AI agents: stdio (waffle-mcp, API key) and remote Streamable HTTP with OAuth (waffle-mcp-http)",
   "type": "module",
   "bin": {
-    "waffle-mcp": "./dist/index.js"
+    "waffle-mcp": "./dist/index.js",
+    "waffle-mcp-http": "./dist/http-index.js"
   },
   "main": "./dist/server.js",
   "types": "./dist/server.d.ts",
@@ -16,14 +17,16 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsup src/index.ts src/server.ts --format esm --dts --clean && chmod +x dist/index.js",
+    "build": "tsup src/index.ts src/http-index.ts src/server.ts --format esm --dts --clean && chmod +x dist/index.js dist/http-index.js",
     "dev": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "start:http": "node dist/http-index.js"
   },
   "keywords": [
     "waffle",
