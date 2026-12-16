@@ -3,6 +3,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import type { Scope } from "@getwaffle/sdk";
 import { createServer } from "./server.js";
+import { TOOL_SCOPES, scopeNote } from "./tool-scopes.js";
 import { MAX_TRACKED_KEYS, WriteGuard, parseConfig, sanitizeText, validateBaseUrl } from "./safety.js";
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -137,6 +138,25 @@ describe("waffle MCP server", () => {
     );
     // register_bank_account no longer exists — the route it targeted was removed server-side.
     expect(names).not.toContain("waffle_register_bank_account");
+  });
+
+  it("ends every tool description with the scope it uses, matching TOOL_SCOPES", async () => {
+    const { client } = await connect(FULL_SCOPES);
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(Object.keys(TOOL_SCOPES).sort());
+    for (const t of tools) {
+      expect(t.description, t.name).toMatch(new RegExp(`${scopeNote(t.name).replace(/[.:]/g, "\\$&")}$`));
+    }
+  });
+
+  it("gates each tool by exactly the scope TOOL_SCOPES names", async () => {
+    const noScope = Object.keys(TOOL_SCOPES).filter((n) => TOOL_SCOPES[n] === null).sort();
+    for (const scope of FULL_SCOPES) {
+      const { client } = await connect([scope]);
+      const { tools } = await client.listTools();
+      const expected = [...noScope, ...Object.keys(TOOL_SCOPES).filter((n) => TOOL_SCOPES[n] === scope)].sort();
+      expect(tools.map((t) => t.name).sort(), scope).toEqual(expected);
+    }
   });
 
   it("registers only the tools a read_only key's scopes allow, never the money-moving ones", async () => {

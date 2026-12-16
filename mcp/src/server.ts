@@ -18,6 +18,7 @@ import * as z from "zod/v4";
 import { formatMoney } from "./format.js";
 import { VERSION } from "./version.js";
 import { registerBillingTools } from "./billing-tools.js";
+import { scopeNote } from "./tool-scopes.js";
 import {
   amountSchema,
   currencySchema,
@@ -376,6 +377,11 @@ function buildServer({ client, who, config, guard, writesAllowed }: BuildContext
   const limitNote = `Per-call limit ${config.maxAmount} minor units; per-session cumulative limit ${config.sessionMaxAmount}.`;
 
   const server = new McpServer({ name: "waffle", version: VERSION });
+  // Every tool description ends with the scope it uses (tool-scopes.ts), so a model can tell from the tool list
+  // alone what a grant covers. Wrapping the instance covers billing-tools.ts too, which registers on this server.
+  const registerTool = server.registerTool.bind(server);
+  server.registerTool = ((name: string, config: { description?: string }, cb: unknown) =>
+    registerTool(name, { ...config, description: `${config.description ?? ""} ${scopeNote(name)}`.trim() } as never, cb as never)) as typeof server.registerTool;
 
   // Always available — no scope required.
 

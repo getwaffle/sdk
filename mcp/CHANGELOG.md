@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+
+### Changed
+- Every tool description now ends with the scope it uses ("Uses scope charges:write." / "Needs no scope."), from one map (`src/tool-scopes.ts`) that a test checks against the actual gating. A model no longer has to guess, for example, that invoices, plans and subscriptions fall under `charges:read` / `charges:write`.
+- The missing-key message and the README point to the dashboard menu by its real name, Developer → Kredensial (was "Integrations -> API keys").
+- Remote: the request log names common client probes (`/`, `/favicon.ico`, `/robots.txt`, OpenID and path-inserted discovery URLs) instead of `other`, so a client's discovery 404s can be told apart from scanners. Arbitrary paths are still logged as `other`.
+- README: the quick-start config is read-only; it now says how to enable write tools and points hosted agents at the remote server.
+
 ## 0.3.0
 
 ### Added
