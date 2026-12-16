@@ -245,6 +245,7 @@ export function registerPaymentLinkTools(ctx: BillingToolContext): void {
             ),
           );
           begun.settle("ok");
+          guard.noteLinkCap(link.id, capAmount);
           return { content: [{ type: "text", text: wrap(linkLines(link).join("\n")) }], structuredContent: link };
         } catch (err) {
           begun.settle(definitelyRejected(err) ? "rejected" : "unknown");
@@ -257,7 +258,7 @@ export function registerPaymentLinkTools(ctx: BillingToolContext): void {
       "waffle_update_payment_link",
       {
         title: "Update a payment link",
-        description: `Change a payment link's title, description, slug, price, payer fields, expiry or payment limit; fields left out stay as they are. expiresAt, maxPayments and metadata set to null remove them. Changing the slug retires the old URL for good, so shared links stop working. amountType cannot change once the link has a paid charge. ${urlNote} ${modeNote} ${moneyUnit} ${limitNote} The per-call cap applies to amount, minAmount and maxAmount. confirm: true must only be set after the user asked for exactly this change.`,
+        description: `Change a payment link's title, description, slug, price, payer fields, expiry or payment limit; fields left out stay as they are. expiresAt, maxPayments and metadata set to null remove them. Changing the slug retires the old URL for good, so shared links stop working. amountType cannot change once the link has a paid charge. ${urlNote} ${modeNote} ${moneyUnit} ${limitNote} The per-call cap applies to amount, minAmount and maxAmount, and raising amount or maxAmount above the highest value this session has set for the link counts the increase against the per-session cap (lowering is free). WARNING: setting expiresAt or maxPayments to null REMOVES that limit, so the link can accept payments without end; only do it when the user asked to lift the limit. confirm: true must only be set after the user asked for exactly this change.`,
         inputSchema: z.object({
           id: idSchema.describe("Payment link id"),
           title: titleSchema.optional(),
@@ -297,10 +298,37 @@ export function registerPaymentLinkTools(ctx: BillingToolContext): void {
             return refusalResult(`Refused: ${label} ${v} exceeds the per-call limit WAFFLE_MCP_MAX_AMOUNT (${config.maxAmount}).`);
           }
         }
+        if (patch.minAmount !== undefined && patch.maxAmount !== undefined && patch.minAmount > patch.maxAmount) {
+          return refusalResult("Refused: minAmount must not exceed maxAmount.");
+        }
+        // The most one payer can now be asked for. Only an increase over the highest value seen for this link
+        // in this session is counted against the session cap, so an update cannot get around it.
+        const candidates = [patch.amount, patch.maxAmount].filter((v): v is number => v !== undefined);
+        const newCap = candidates.length > 0 ? Math.max(...candidates) : undefined;
+        let settle: ((outcome: "ok" | "unknown" | "rejected") => void) | undefined;
         try {
+          if (newCap !== undefined) {
+            let known = guard.linkCap(id);
+            if (known === undefined) {
+              // A link created outside this session: learn its current cap from the API.
+              const current = await client.getPaymentLink(id);
+              known = (current.amountType === "fixed" ? current.amount : current.maxAmount) ?? 0;
+              guard.noteLinkCap(id, known);
+            }
+            const increase = newCap - known;
+            if (increase > 0) {
+              const begun = guard.begin(`plupd:${id}:${known}:${newCap}`, hashArgs("waffle_update_payment_link", { id, known, newCap }), increase, config.sessionMaxAmount);
+              if ("error" in begun) return refusalResult(begun.error);
+              settle = begun.settle;
+            }
+          }
           const link = shapePaymentLink(await client.updatePaymentLink(id, patch));
+          settle?.("ok");
+          if (newCap !== undefined) guard.noteLinkCap(id, newCap);
           return { content: [{ type: "text", text: wrap(linkLines(link).join("\n")) }], structuredContent: link };
         } catch (err) {
+          settle?.(definitelyRejected(err) ? "rejected" : "unknown");
+          if (settle && !definitelyRejected(err) && newCap !== undefined) guard.noteLinkCap(id, newCap);
           return errorResult(err);
         }
       },
@@ -330,7 +358,7 @@ export function registerPaymentLinkTools(ctx: BillingToolContext): void {
       "waffle_activate_payment_link",
       {
         title: "Activate a payment link",
-        description: `Turn a deactivated payment link back on so its public page accepts payments again. An expired or completed link stays unpayable until its expiry or payment limit is changed. ${urlNote} ${modeNote} confirm: true must only be set after the user asked to activate this exact link.`,
+        description: `Turn a deactivated payment link back on so its public page accepts payments again; refused if the link asks for more than the per-call amount limit. An expired or completed link stays unpayable until its expiry or payment limit is changed. ${urlNote} ${modeNote} confirm: true must only be set after the user asked to activate this exact link.`,
         inputSchema: z.object({ id: idSchema.describe("Payment link id"), confirm: confirmField("activate this payment link") }),
         outputSchema: paymentLinkOutputSchema,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -338,6 +366,13 @@ export function registerPaymentLinkTools(ctx: BillingToolContext): void {
       async ({ id, confirm }) => {
         if (confirm !== true) return refusalResult("Refusing to activate a payment link without confirm: true.");
         try {
+          // Activating makes the page payable again, so the per-call cap applies to what it asks of a payer now.
+          const current = await client.getPaymentLink(id);
+          for (const [label, v] of [["amount", current.amount], ["maxAmount", current.maxAmount]] as const) {
+            if (v !== null && v > config.maxAmount) {
+              return refusalResult(`Refused: this link's ${label} ${v} exceeds the per-call limit WAFFLE_MCP_MAX_AMOUNT (${config.maxAmount}); not activating it.`);
+            }
+          }
           const link = shapePaymentLink(await client.activatePaymentLink(id));
           return { content: [{ type: "text", text: wrap(linkLines(link).join("\n")) }], structuredContent: link };
         } catch (err) {

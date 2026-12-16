@@ -2,6 +2,9 @@
 
 ## 0.4.0
 
+### Security
+- Every method that takes an id in the URL path (charges, payouts, receipts, invoices, payment links, plans, subscriptions, events) throws `WaffleValidationError` for an empty id or one made only of dots (`.`, `..`), which a URL parser would collapse into another route.
+
 ### Added
 - Payment links: `createPaymentLink`, `getPaymentLink`, `listPaymentLinks`, `updatePaymentLink`, `activatePaymentLink`, `deactivatePaymentLink` (scopes `charges:read` / `charges:write`), with the `PaymentLink`, `CreatePaymentLinkParams`, `UpdatePaymentLinkParams` and `ListPaymentLinksParams` types. A payment link is a reusable public page (`link.url`) where each payer who pays makes one ordinary charge. Amounts are integer rupiah; `createPaymentLink` sends an `Idempotency-Key` (generated when omitted). The mode comes from the API key and cannot be sent. `updatePaymentLink` sends `PATCH`, and `null` clears `expiresAt`, `maxPayments` and `metadata`.
 

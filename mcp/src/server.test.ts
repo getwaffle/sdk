@@ -1121,13 +1121,15 @@ describe("invoice, plan, subscription and event tools", () => {
       expect(textOf(big)).toContain("WAFFLE_MCP_MAX_AMOUNT");
       expect(toolCalls()).toHaveLength(0);
 
+      mockNext(jsonResponse(200, rawLink)); // seed: the link was created outside this session
       mockNext(jsonResponse(200, { ...rawLink, title: "Baru" }));
       const ok = await client.callTool({
         name: "waffle_update_payment_link",
         arguments: { id: "lnk_1", title: "Baru", amount: 30000, expiresAt: null, maxPayments: null, payerFields: { phone: "optional" }, confirm: true },
       });
       expect(ok.isError).toBeFalsy();
-      const [url, init] = toolCalls()[0]!;
+      expect(toolCalls()[0]![1].method).toBe("GET");
+      const [url, init] = toolCalls()[1]!;
       expect(url).toBe("https://waffle.test/v1/payment-links/lnk_1");
       expect(init.method).toBe("PATCH");
       expect(JSON.parse(init.body as string)).toEqual({ title: "Baru", amount: 30000, expires_at: null, max_payments: null, payer_fields: { phone: "optional" } });
@@ -1152,11 +1154,81 @@ describe("invoice, plan, subscription and event tools", () => {
       expect(toolCalls()[0]![1].method).toBe("POST");
       expect(off.structuredContent).toMatchObject({ status: "inactive", deactivatedAt: "2026-12-02T00:00:00Z" });
 
+      mockNext(jsonResponse(200, { ...rawLink, status: "inactive" })); // the pre-check GET
       mockNext(jsonResponse(200, rawLink));
       const on = await client.callTool({ name: "waffle_activate_payment_link", arguments: { id: "lnk_1", confirm: true } });
-      expect(toolCalls()[1]![0]).toBe("https://waffle.test/v1/payment-links/lnk_1/activate");
+      expect(toolCalls()[1]![1].method).toBe("GET");
+      expect(toolCalls()[2]![0]).toBe("https://waffle.test/v1/payment-links/lnk_1/activate");
       expect(on.structuredContent).toMatchObject({ status: "active" });
       expect(textOf(on)).toContain("Public payment page:");
+    });
+
+    it("update counts only an increase over the session cap, seeds from GET for outside links, and lowering is free", async () => {
+      const { client, mockNext, toolCalls } = await connect(FULL_SCOPES, { WAFFLE_MCP_ENABLE_WRITES: "1", WAFFLE_MCP_SESSION_MAX_AMOUNT: "40000" });
+      const upd = (args: Record<string, unknown>) => client.callTool({ name: "waffle_update_payment_link", arguments: { id: "lnk_1", confirm: true, ...args } });
+      mockNext(jsonResponse(201, rawLink)); // created in session at 25000
+      expect((await client.callTool({ name: "waffle_create_payment_link", arguments: createArgs })).isError).toBeFalsy();
+
+      // 25000 -> 50000 is a 25000 increase on top of 25000 already counted: over 40000.
+      const over = await upd({ amount: 50000 });
+      expect(over.isError).toBe(true);
+      expect(textOf(over)).toContain("WAFFLE_MCP_SESSION_MAX_AMOUNT");
+      expect(toolCalls()).toHaveLength(1); // only the create; no GET (known) and no PATCH
+
+      // Lowering is free, and so is going back up to the highest value already counted.
+      mockNext(jsonResponse(200, { ...rawLink, amount: 10000 }));
+      expect((await upd({ amount: 10000 })).isError).toBeFalsy();
+      mockNext(jsonResponse(200, rawLink));
+      expect((await upd({ amount: 25000 })).isError).toBeFalsy();
+      // A small raise fits: 25000 -> 30000 adds 5000 (total 30000).
+      mockNext(jsonResponse(200, { ...rawLink, amount: 30000 }));
+      expect((await upd({ amount: 30000 })).isError).toBeFalsy();
+      // ...and the next 10000 does not (40000 + ... would pass, 11000 would not).
+      expect(textOf(await upd({ amount: 41000 }))).toContain("WAFFLE_MCP_SESSION_MAX_AMOUNT");
+
+      // A link created outside the session is seeded from GET.
+      mockNext(jsonResponse(200, { ...rawLink, id: "lnk_2", amount: 5000 }));
+      const outside = await client.callTool({ name: "waffle_update_payment_link", arguments: { id: "lnk_2", amount: 45000, confirm: true } });
+      expect(outside.isError).toBe(true);
+      expect(textOf(outside)).toContain("WAFFLE_MCP_SESSION_MAX_AMOUNT");
+      expect(toolCalls().at(-1)![1].method).toBe("GET");
+    });
+
+    it("update refuses minAmount above maxAmount without calling the API", async () => {
+      const { client, toolCalls } = await connect(FULL_SCOPES);
+      const r = await client.callTool({ name: "waffle_update_payment_link", arguments: { id: "lnk_1", minAmount: 5000, maxAmount: 1000, confirm: true } });
+      expect(r.isError).toBe(true);
+      expect(textOf(r)).toContain("minAmount must not exceed maxAmount");
+      expect(toolCalls()).toHaveLength(0);
+    });
+
+    it("warns in the update description that null lifts expiry and payment limits", async () => {
+      const { client } = await connect(FULL_SCOPES);
+      const desc = (await client.listTools()).tools.find((t) => t.name === "waffle_update_payment_link")?.description ?? "";
+      expect(desc).toMatch(/null REMOVES that limit/);
+    });
+
+    it("activate refuses a link whose amount or maxAmount exceeds the per-call cap, without activating it", async () => {
+      const { client, mockNext, toolCalls } = await connect(FULL_SCOPES, { WAFFLE_MCP_ENABLE_WRITES: "1", WAFFLE_MCP_MAX_AMOUNT: "100000" });
+      mockNext(jsonResponse(200, { ...rawLink, status: "inactive", amount: 250000 }));
+      const fixed = await client.callTool({ name: "waffle_activate_payment_link", arguments: { id: "lnk_1", confirm: true } });
+      expect(fixed.isError).toBe(true);
+      expect(textOf(fixed)).toContain("WAFFLE_MCP_MAX_AMOUNT");
+      mockNext(jsonResponse(200, { ...rawLink, status: "inactive", amount_type: "open", amount: null, min_amount: 1000, max_amount: 250000 }));
+      const open = await client.callTool({ name: "waffle_activate_payment_link", arguments: { id: "lnk_1", confirm: true } });
+      expect(open.isError).toBe(true);
+      expect(toolCalls().map(([, i]) => i.method)).toEqual(["GET", "GET"]);
+    });
+
+    it("rejects ids made only of dots in every id-taking tool, before any request", async () => {
+      const { client, toolCalls } = await connect(FULL_SCOPES);
+      for (const name of ["waffle_get_payment_link", "waffle_activate_payment_link", "waffle_deactivate_payment_link", "waffle_update_payment_link", "waffle_get_invoice", "waffle_get_charge"]) {
+        for (const id of [".", "..", "..."]) {
+          const r = await client.callTool({ name, arguments: { id, title: "x", confirm: true } });
+          expect(r.isError, `${name} ${id}`).toBe(true);
+        }
+      }
+      expect(toolCalls()).toHaveLength(0);
     });
   });
 });

@@ -6,7 +6,12 @@ import { MAX_ERROR_TEXT, UNTRUSTED_PREFACE, sanitizeText } from "./safety.js";
 
 export const modeSchema = z.enum(["live", "sandbox"]);
 
-export const idSchema = z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:-]+$/, "must contain only letters, digits and _ . : -");
+export const idSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9_.:-]+$/, "must contain only letters, digits and _ . : -")
+  .refine((v) => !/^\.+$/.test(v), "must not be made only of dots");
 export const currencySchema = z.string().regex(/^[A-Z]{3}$/, "must be a 3-letter uppercase currency code, e.g. IDR");
 export const amountSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const dateSchema = z

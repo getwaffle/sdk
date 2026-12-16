@@ -196,7 +196,24 @@ export const MAX_TRACKED_KEYS = 10_000;
  */
 export class WriteGuard {
   private readonly keys = new Map<string, KeyState>();
+  private readonly linkCaps = new Map<string, number>();
   private total = 0;
+
+  /** The highest amount a payment link has been allowed to ask of one payer in this session, if known. */
+  linkCap(id: string): number | undefined {
+    return this.linkCaps.get(id);
+  }
+
+  /** Records a payment link's cap amount, keeping the highest seen. Bounded like the key map. */
+  noteLinkCap(id: string, amount: number): void {
+    const prev = this.linkCaps.get(id);
+    if (prev !== undefined && prev >= amount) return;
+    if (prev === undefined && this.linkCaps.size >= MAX_TRACKED_KEYS) {
+      const oldest = this.linkCaps.keys().next().value;
+      if (oldest !== undefined) this.linkCaps.delete(oldest);
+    }
+    this.linkCaps.set(id, amount);
+  }
 
   /** Cumulative amount currently counted. */
   get spent(): number {

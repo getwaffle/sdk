@@ -8,6 +8,12 @@
   - `waffle_create_payment_link` requires an `idempotencyKey`. The per-call and per-session amount caps apply to `amount` of a fixed link and to `maxAmount` of an open one; `waffle_update_payment_link` applies the per-call cap to `amount`, `minAmount` and `maxAmount`.
   - The mode (sandbox or live) comes from the API key or OAuth grant, never from an argument; the tool descriptions say so.
 
+### Security
+- `waffle_update_payment_link` counts an increase of `amount`/`maxAmount` over the highest value set for that link in the session against `WAFFLE_MCP_SESSION_MAX_AMOUNT` (seeded from a GET for links created elsewhere); lowering is free. It also refuses `minAmount` above `maxAmount`.
+- `waffle_activate_payment_link` reads the link first and refuses one whose `amount` or `maxAmount` exceeds `WAFFLE_MCP_MAX_AMOUNT`.
+- The update description states that `null` on `expiresAt`/`maxPayments` removes the limit.
+- Ids made only of dots (`.`, `..`) are rejected by every tool's id argument; they would have collapsed in the request URL.
+
 ### Changed
 - Requires `@getwaffle/sdk` 0.4.0 or later (payment links).
 

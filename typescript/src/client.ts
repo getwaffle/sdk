@@ -114,6 +114,18 @@ export function normalizeBaseUrl(input: string): string {
   return u.origin;
 }
 
+/**
+ * Validates an id used as a URL path segment and encodes it. `.` and `..` (any id made only of dots) are
+ * refused: they survive encoding and a URL parser would collapse them, turning `/v1/payment-links/../activate`
+ * into `/v1/activate`.
+ */
+function pathId(id: unknown): string {
+  if (typeof id !== "string" || id === "" || /^\.+$/.test(id)) {
+    throw new WaffleValidationError("id must be a non-empty string and not made only of dots");
+  }
+  return encodeURIComponent(id);
+}
+
 function requireAmount(amount: unknown): void {
   if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0) {
     throw new WaffleValidationError(
@@ -432,7 +444,7 @@ export class WaffleClient {
   async getCharge(id: string): Promise<Charge> {
     const raw = await this.#requestJson<RawChargeResponse>(
       "GET",
-      `/v1/charges/${encodeURIComponent(id)}`,
+      `/v1/charges/${pathId(id)}`,
       {},
     );
     return mapCharge(raw);
@@ -491,7 +503,7 @@ export class WaffleClient {
    * 409 if the charge isn't `"paid"` yet.
    */
   async getChargeReceipt(id: string): Promise<Uint8Array> {
-    return this.#requestBinary("GET", `/v1/charges/${encodeURIComponent(id)}/receipt.pdf`);
+    return this.#requestBinary("GET", `/v1/charges/${pathId(id)}/receipt.pdf`);
   }
 
   /**
@@ -579,7 +591,7 @@ export class WaffleClient {
   async getPayout(id: string): Promise<Payout> {
     const raw = await this.#requestJson<RawPayoutResponse>(
       "GET",
-      `/v1/payouts/${encodeURIComponent(id)}`,
+      `/v1/payouts/${pathId(id)}`,
       {},
     );
     return mapPayout(raw);
@@ -632,7 +644,7 @@ export class WaffleClient {
    * 409 if the payout isn't `"completed"` yet.
    */
   async getPayoutReceipt(id: string): Promise<Uint8Array> {
-    return this.#requestBinary("GET", `/v1/payouts/${encodeURIComponent(id)}/receipt.pdf`);
+    return this.#requestBinary("GET", `/v1/payouts/${pathId(id)}/receipt.pdf`);
   }
 
   /**
@@ -685,7 +697,7 @@ export class WaffleClient {
   async getInvoice(id: string): Promise<InvoiceDetail> {
     const raw = await this.#requestJson<RawInvoiceDetail>(
       "GET",
-      `/v1/invoices/${encodeURIComponent(id)}`,
+      `/v1/invoices/${pathId(id)}`,
       {},
     );
     return mapInvoiceDetail(raw);
@@ -713,7 +725,7 @@ export class WaffleClient {
   async cancelInvoice(id: string): Promise<Invoice> {
     const raw = await this.#requestJson<RawInvoice>(
       "POST",
-      `/v1/invoices/${encodeURIComponent(id)}/cancel`,
+      `/v1/invoices/${pathId(id)}/cancel`,
       {},
     );
     return mapInvoice(raw);
@@ -740,7 +752,7 @@ export class WaffleClient {
 
   /** `GET /v1/payment-links/{id}` (requires scope `charges:read`). */
   async getPaymentLink(id: string): Promise<PaymentLink> {
-    const raw = await this.#requestJson<RawPaymentLink>("GET", `/v1/payment-links/${encodeURIComponent(id)}`, {});
+    const raw = await this.#requestJson<RawPaymentLink>("GET", `/v1/payment-links/${pathId(id)}`, {});
     return mapPaymentLink(raw);
   }
 
@@ -768,7 +780,7 @@ export class WaffleClient {
     for (const v of [params.amount, params.minAmount, params.maxAmount]) {
       if (v !== undefined) requireAmount(v);
     }
-    const raw = await this.#requestJson<RawPaymentLink>("PATCH", `/v1/payment-links/${encodeURIComponent(id)}`, {
+    const raw = await this.#requestJson<RawPaymentLink>("PATCH", `/v1/payment-links/${pathId(id)}`, {
       body: updatePaymentLinkBody(params),
     });
     return mapPaymentLink(raw);
@@ -776,13 +788,13 @@ export class WaffleClient {
 
   /** `POST /v1/payment-links/{id}/activate` (requires scope `charges:write`). Idempotent. */
   async activatePaymentLink(id: string): Promise<PaymentLink> {
-    const raw = await this.#requestJson<RawPaymentLink>("POST", `/v1/payment-links/${encodeURIComponent(id)}/activate`, {});
+    const raw = await this.#requestJson<RawPaymentLink>("POST", `/v1/payment-links/${pathId(id)}/activate`, {});
     return mapPaymentLink(raw);
   }
 
   /** `POST /v1/payment-links/{id}/deactivate` (requires scope `charges:write`). The page stops accepting payments; activate undoes it. */
   async deactivatePaymentLink(id: string): Promise<PaymentLink> {
-    const raw = await this.#requestJson<RawPaymentLink>("POST", `/v1/payment-links/${encodeURIComponent(id)}/deactivate`, {});
+    const raw = await this.#requestJson<RawPaymentLink>("POST", `/v1/payment-links/${pathId(id)}/deactivate`, {});
     return mapPaymentLink(raw);
   }
 
@@ -809,7 +821,7 @@ export class WaffleClient {
 
   /** `GET /v1/plans/{id}` (requires scope `charges:read`). */
   async getPlan(id: string): Promise<Plan> {
-    const raw = await this.#requestJson<RawPlan>("GET", `/v1/plans/${encodeURIComponent(id)}`, {});
+    const raw = await this.#requestJson<RawPlan>("GET", `/v1/plans/${pathId(id)}`, {});
     return mapPlan(raw);
   }
 
@@ -827,7 +839,7 @@ export class WaffleClient {
   async archivePlan(id: string): Promise<Plan> {
     const raw = await this.#requestJson<RawPlan>(
       "POST",
-      `/v1/plans/${encodeURIComponent(id)}/archive`,
+      `/v1/plans/${pathId(id)}/archive`,
       {},
     );
     return mapPlan(raw);
@@ -877,7 +889,7 @@ export class WaffleClient {
   async getSubscription(id: string): Promise<SubscriptionDetail> {
     const raw = await this.#requestJson<RawSubscriptionDetail>(
       "GET",
-      `/v1/subscriptions/${encodeURIComponent(id)}`,
+      `/v1/subscriptions/${pathId(id)}`,
       {},
     );
     return mapSubscriptionDetail(raw);
@@ -902,7 +914,7 @@ export class WaffleClient {
   async pauseSubscription(id: string): Promise<Subscription> {
     const raw = await this.#requestJson<RawSubscription>(
       "POST",
-      `/v1/subscriptions/${encodeURIComponent(id)}/pause`,
+      `/v1/subscriptions/${pathId(id)}/pause`,
       {},
     );
     return mapSubscription(raw);
@@ -912,7 +924,7 @@ export class WaffleClient {
   async resumeSubscription(id: string): Promise<Subscription> {
     const raw = await this.#requestJson<RawSubscription>(
       "POST",
-      `/v1/subscriptions/${encodeURIComponent(id)}/resume`,
+      `/v1/subscriptions/${pathId(id)}/resume`,
       {},
     );
     return mapSubscription(raw);
@@ -925,7 +937,7 @@ export class WaffleClient {
   ): Promise<Subscription> {
     const raw = await this.#requestJson<RawSubscription>(
       "POST",
-      `/v1/subscriptions/${encodeURIComponent(id)}/cancel`,
+      `/v1/subscriptions/${pathId(id)}/cancel`,
       options.cancelOpenInvoices === undefined
         ? {}
         : { body: { cancel_open_invoices: options.cancelOpenInvoices } },
@@ -957,7 +969,7 @@ export class WaffleClient {
   async getEvent(id: string): Promise<MerchantEventDetail> {
     const raw = await this.#requestJson<RawEventDetail>(
       "GET",
-      `/v1/events/${encodeURIComponent(id)}`,
+      `/v1/events/${pathId(id)}`,
       {},
     );
     return mapEventDetail(raw);
@@ -972,7 +984,7 @@ export class WaffleClient {
   async redeliverEvent(id: string): Promise<RedeliverEventResult> {
     const raw = await this.#requestJson<RawEventDetail & { queued: boolean }>(
       "POST",
-      `/v1/events/${encodeURIComponent(id)}/redeliver`,
+      `/v1/events/${pathId(id)}/redeliver`,
       {},
     );
     return { ...mapEventDetail(raw), queued: raw.queued === true };

@@ -188,4 +188,38 @@ describe("payment links", () => {
     expect(err).toBeInstanceOf(WaffleError);
     expect((err as WaffleError).status).toBe(409);
   });
+
+  it("refuses ids that would collapse in a URL (. and ..) in every id-taking method, before any request", async () => {
+    const calls: Array<() => Promise<unknown>> = [];
+    for (const id of [".", "..", "...", ""]) {
+      calls.push(
+        () => client.getPaymentLink(id),
+        () => client.updatePaymentLink(id, { title: "x" }),
+        () => client.activatePaymentLink(id),
+        () => client.deactivatePaymentLink(id),
+        () => client.getCharge(id),
+        () => client.getChargeReceipt(id),
+        () => client.getPayout(id),
+        () => client.getPayoutReceipt(id),
+        () => client.getInvoice(id),
+        () => client.cancelInvoice(id),
+        () => client.getPlan(id),
+        () => client.archivePlan(id),
+        () => client.getSubscription(id),
+        () => client.pauseSubscription(id),
+        () => client.resumeSubscription(id),
+        () => client.cancelSubscription(id),
+        () => client.getEvent(id),
+        () => client.redeliverEvent(id),
+      );
+    }
+    for (const c of calls) await expect(c()).rejects.toBeInstanceOf(WaffleValidationError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("still accepts ordinary ids, including ones containing dots", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, rawLink));
+    await client.getPaymentLink("a.b");
+    expect(call().url).toBe("https://api.getwaffle.id/v1/payment-links/a.b");
+  });
 });
