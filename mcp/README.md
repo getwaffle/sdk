@@ -46,11 +46,17 @@ claude mcp add waffle -e WAFFLE_API_KEY=wf_sandbox_your_key -- npx -y @getwaffle
 (VS Code's `mcp.json` uses a `"servers"` key instead of `"mcpServers"`;
 the `command`/`args`/`env` shape is otherwise identical.)
 
+This config gives the agent **read-only tools**. To let it create test
+charges, invoices or payouts with a sandbox key, add
+`"WAFFLE_MCP_ENABLE_WRITES": "1"` to `env` (see Configuration below).
+Hosted agents (Claude, ChatGPT, Cursor) can instead connect to
+`https://mcp.getwaffle.id/mcp` with no key at all: see Remote MCP.
+
 ## Configuration
 
 | Env var | Required | Default | Notes |
 | --- | --- | --- | --- |
-| `WAFFLE_API_KEY` | yes | — | Sent as `Authorization: Bearer <key>` on every request. The key's mode (`live` vs `sandbox`) is fixed **server-side** at issuance — a sandbox key can never move real money no matter what a tool call asks for. Get one from the merchant dashboard's Integrations page, or `POST /v1/merchants/register` for a fresh sandbox key. |
+| `WAFFLE_API_KEY` | yes | — | Sent as `Authorization: Bearer <key>` on every request. The key's mode (`live` vs `sandbox`) is fixed **server-side** at issuance — a sandbox key can never move real money no matter what a tool call asks for. Get one from the merchant dashboard (Developer → Kredensial), or `POST /v1/merchants/register` for a fresh sandbox key. |
 | `WAFFLE_BASE_URL` | no | `https://api.getwaffle.id` | Merchant API base URL. Must be `https` (plain `http` only for `localhost`, `127.0.0.1`, `[::1]`), with no credentials, path, query string or fragment (it is normalised to `scheme://host[:port]`); otherwise the process exits with an error. |
 | `WAFFLE_MCP_ENABLE_WRITES` | no | unset (off) | Set to `1` to register every write tool (`waffle_create_charge`, `waffle_create_payout`, and the invoice, plan, subscription and event-redelivery write tools). Without it they do not exist for the model, whatever the key's scopes. |
 | `WAFFLE_MCP_ALLOW_LIVE` | no | unset (off) | Set to `1` to allow the write tools when the key is a **live** key. Without it, a live key gets read-only tools only. |

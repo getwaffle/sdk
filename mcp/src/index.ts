@@ -6,7 +6,7 @@ import { validateBaseUrl } from "./safety.js";
 const apiKey = process.env["WAFFLE_API_KEY"];
 if (!apiKey) {
   console.error(
-    'waffle-mcp: WAFFLE_API_KEY is not set. Get a key from the Waffle merchant dashboard (Integrations -> API keys) and pass it in your MCP host\'s server config, e.g.:\n' +
+    'waffle-mcp: WAFFLE_API_KEY is not set. Get a key from the Waffle merchant dashboard (Developer -> Kredensial) and pass it in your MCP host\'s server config, e.g.:\n' +
       '  { "command": "npx", "args": ["-y", "@getwaffle/mcp"], "env": { "WAFFLE_API_KEY": "wf_sandbox_..." } }',
   );
   process.exit(1);
